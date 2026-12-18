@@ -1,0 +1,68 @@
+[package]
+name = "stickly"
+version = "0.1.0"
+edition = "2021"
+authors = ["Stickly Contributors"]
+description = "Lightweight, open-source sticky notes application for Ubuntu Linux."
+license = "GPL-3.0-or-later"
+repository = "https://github.com/stickly-linux/stickly-linux"
+homepage = "https://github.com/stickly-linux/stickly-linux"
+readme = "README.md"
+categories = ["Utility"]
+keywords = ["sticky-notes", "gtk4", "ubuntu", "sqlite", "desktop"]
+
+[[bin]]
+name = "stickly"
+path = "src/main.rs"
+
+[dependencies]
+# Native GTK4 desktop UI (targeting Ubuntu 24.04 LTS / GTK >= 4.10)
+gtk4 = { version = "0.9", features = ["v4_10"] }
+
+# Embedded SQLite with bundled engine for consistent DEB & AppImage builds
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Serialization for text formatting spans, settings, and local JSON backups
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Stable unique IDs for notes and checklist items
+uuid = { version = "1.11", features = ["v4"] }
+
+# Pure-Rust StatusNotifierItem tray integration (avoids GTK3 libappindicator conflicts)
+ksni = "0.2"
+
+# Lightweight channel bridging tray D-Bus thread events to the GTK main loop
+async-channel = "2.3"
+
+# Optional X11 helper for global window coordinates and _NET_WM_STATE_ABOVE
+[features]
+default = []
+x11 = ["dep:gdk4-x11", "dep:x11rb"]
+
+[dependencies.gdk4-x11]
+version = "0.9"
+optional = true
+
+[dependencies.x11rb]
+version = "0.13"
+optional = true
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[package.metadata.deb]
+maintainer = "Stickly Contributors"
+copyright = "2026, Stickly Contributors"
+license-file = ["LICENSE", "0"]
+depends = "$auto, libgtk-4-1 (>= 4.10)"
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/stickly", "usr/bin/", "755"],
+    ["assets/icons/io.github.stickly.svg", "usr/share/icons/hicolor/scalable/apps/io.github.stickly.svg", "644"],
+    ["packaging/ubuntu/io.github.stickly.desktop", "usr/share/applications/io.github.stickly.desktop", "644"],
+]

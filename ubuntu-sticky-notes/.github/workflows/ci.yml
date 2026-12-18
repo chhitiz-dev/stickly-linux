@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-test-package:
+    name: Build, Lint, Test & Packaging Check (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ubuntu GTK4 & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            dpkg-dev \
+            desktop-file-utils
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (default features)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run Clippy (X11 feature)
+        run: cargo clippy --all-targets --features x11 -- -D warnings
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Validate desktop entry
+        run: desktop-file-validate packaging/ubuntu/io.github.stickly.desktop
+
+      - name: Build and verify DEB package
+        run: |
+          ./packaging/ubuntu/build-deb.sh
+          DEB_FILE=$(ls dist/stickly_*_*.deb | head -n 1)
+          dpkg-deb --info "$DEB_FILE"
+          dpkg-deb --contents "$DEB_FILE"
+          sudo apt-get install -y "./$DEB_FILE"
+          command -v stickly
+          sudo apt-get remove -y stickly

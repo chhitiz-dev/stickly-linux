@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Stickly
+GenericName=Sticky Notes
+Comment=Lightweight native sticky notes for Ubuntu
+Exec=stickly
+Icon=io.github.stickly
+Terminal=false
+Categories=Utility;Office;
+Keywords=sticky;notes;checklist;memo;
+StartupNotify=true
+StartupWMClass=io.github.stickly

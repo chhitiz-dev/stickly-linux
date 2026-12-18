@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 340" width="760" height="340">
+  <rect width="760" height="340" rx="14" fill="#242730"/>
+  <!-- Yellow Text Note -->
+  <g transform="translate(36, 30)">
+    <rect width="215" height="250" rx="10" fill="#FEF3B8" stroke="#E4D17A" stroke-width="1.5"/>
+    <path d="M1,10 Q1,1 10,1 L205,1 Q214,1 214,10 L214,34 L1,34 Z" fill="#F8E89A"/>
+    <text x="14" y="22" font-family="Ubuntu, sans-serif" font-size="13" font-weight="600" fill="#1F1F1F">Quick Reminder</text>
+    <text x="176" y="22" font-family="Ubuntu, sans-serif" font-size="13" fill="#3A3A3A">—  ⋮</text>
+    <text x="14" y="60" font-family="Ubuntu, sans-serif" font-size="12.5" font-weight="700" fill="#1F1F1F">Ubuntu 24.04 Release</text>
+    <text x="14" y="84" font-family="Ubuntu, sans-serif" font-size="12.5" fill="#1F1F1F">• Test DEB install via apt</text>
+    <text x="14" y="106" font-family="Ubuntu, sans-serif" font-size="12.5" fill="#1F1F1F">• Verify AppImage launch</text>
+    <text x="14" y="128" font-family="Ubuntu, sans-serif" font-size="12.5" font-style="italic" fill="#1F1F1F">• Check tray &amp; autostart</text>
+  </g>
+  <!-- Green Checklist Note -->
+  <g transform="translate(274, 46)">
+    <rect width="225" height="260" rx="10" fill="#D8F3DC" stroke="#9FD4A8" stroke-width="1.5"/>
+    <path d="M1,10 Q1,1 10,1 L215,1 Q224,1 224,10 L224,34 L1,34 Z" fill="#C2EAC8"/>
+    <text x="14" y="22" font-family="Ubuntu, sans-serif" font-size="13" font-weight="600" fill="#1F1F1F">Weekend Errands</text>
+    <text x="186" y="22" font-family="Ubuntu, sans-serif" font-size="13" fill="#3A3A3A">—  ⋮</text>
+    <rect x="14" y="50" width="13" height="13" rx="2" fill="none" stroke="#3A3A3A" stroke-width="1.4"/>
+    <text x="35" y="61" font-family="Ubuntu, sans-serif" font-size="12.5" fill="#1F1F1F">Buy coffee beans</text>
+    <rect x="14" y="76" width="13" height="13" rx="2" fill="none" stroke="#3A3A3A" stroke-width="1.4"/>
+    <text x="35" y="87" font-family="Ubuntu, sans-serif" font-size="12.5" fill="#1F1F1F">Drop off package</text>
+    <text x="15" y="114" font-family="Ubuntu, sans-serif" font-size="12.5" fill="#5A5A5A">+ Add item...</text>
+    <line x1="14" y1="130" x2="211" y2="130" stroke="#9FD4A8" stroke-width="1"/>
+    <text x="14" y="148" font-family="Ubuntu, sans-serif" font-size="11" font-weight="600" fill="#4A6B4F">Completed (1)</text>
+    <rect x="14" y="162" width="13" height="13" rx="2" fill="#4A6B4F"/>
+    <path d="M17,168 L19.5,171 L24,165" fill="none" stroke="#FFFFFF" stroke-width="1.6"/>
+    <text x="35" y="173" font-family="Ubuntu, sans-serif" font-size="12" text-decoration="line-through" fill="#4A6B4F">Water plants</text>
+  </g>
+  <!-- Blue Note + Colour Popover -->
+  <g transform="translate(522, 30)">
+    <rect width="204" height="240" rx="10" fill="#D8ECFC" stroke="#A2CAE8" stroke-width="1.5"/>
+    <path d="M1,10 Q1,1 10,1 L194,1 Q203,1 203,10 L203,34 L1,34 Z" fill="#C3E1FA"/>
+    <text x="14" y="22" font-family="Ubuntu, sans-serif" font-size="13" font-weight="600" fill="#1F1F1F">Design Notes</text>
+    <text x="165" y="22" font-family="Ubuntu, sans-serif" font-size="13" fill="#3A3A3A">—  ⋮</text>
+    <!-- Popover Menu -->
+    <rect x="34" y="32" width="164" height="170" rx="8" fill="#FFFFFF" stroke="#CFCFCF" stroke-width="1"/>
+    <circle cx="51" cy="50" r="8" fill="#FEF3B8" stroke="#D4BC50"/>
+    <circle cx="75" cy="50" r="8" fill="#D8ECFC" stroke="#4D8FC2" stroke-width="1.6"/>
+    <circle cx="99" cy="50" r="8" fill="#D8F3DC" stroke="#7BC286"/>
+    <circle cx="123" cy="50" r="8" fill="#FADCE6" stroke="#D588A4"/>
+    <circle cx="147" cy="50" r="8" fill="#E8DDF8" stroke="#A88AD8"/>
+    <circle cx="171" cy="50" r="8" fill="#FAFAFA" stroke="#BDBDBD"/>
+    <line x1="42" y1="67" x2="190" y2="67" stroke="#EAEAEA"/>
+    <text x="46" y="86" font-family="Ubuntu, sans-serif" font-size="11.5" fill="#222222">Pin note</text>
+    <text x="46" y="108" font-family="Ubuntu, sans-serif" font-size="11.5" fill="#222222">Always on top</text>
+    <text x="46" y="130" font-family="Ubuntu, sans-serif" font-size="11.5" fill="#222222">Minimize</text>
+    <text x="46" y="152" font-family="Ubuntu, sans-serif" font-size="11.5" fill="#222222">Hide from desktop</text>
+    <text x="46" y="174" font-family="Ubuntu, sans-serif" font-size="11.5" fill="#222222">Archive note</text>
+    <text x="46" y="194" font-family="Ubuntu, sans-serif" font-size="11.5" fill="#C01C28">Delete note...</text>
+  </g>
+</svg>

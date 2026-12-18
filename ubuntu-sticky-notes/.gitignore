@@ -1,0 +1,27 @@
+# Rust / Cargo build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Release packaging artifacts
+/dist/
+*.deb
+*.AppImage
+/Stickly.AppDir/
+
+# Never store personal user notes or database backups in Git
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*stickly-backup*.json
+/.local/
+
+# Editor / OS temporary files
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 360" width="760" height="360">
+  <rect width="760" height="360" rx="12" fill="#F6F5F4" stroke="#CCCCCC" stroke-width="1.5"/>
+  <!-- GTK4 HeaderBar -->
+  <path d="M1,12 Q1,1 12,1 L748,1 Q759,1 759,12 L759,46 L1,46 Z" fill="#EBEBEB"/>
+  <line x1="1" y1="46" x2="759" y2="46" stroke="#D5D5D5"/>
+  <rect x="190" y="10" width="280" height="26" rx="6" fill="#FFFFFF" stroke="#CCCCCC"/>
+  <text x="206" y="27" font-family="Ubuntu, sans-serif" font-size="12" fill="#777777">Search notes...</text>
+  <rect x="610" y="10" width="76" height="26" rx="6" fill="#FFFFFF" stroke="#CCCCCC"/>
+  <text x="624" y="27" font-family="Ubuntu, sans-serif" font-size="12" fill="#222222">Active ▾</text>
+  <rect x="694" y="10" width="28" height="26" rx="6" fill="#FFFFFF" stroke="#CCCCCC"/>
+  <text x="702" y="28" font-family="Ubuntu, sans-serif" font-size="13" fill="#333333">⚙</text>
+  <!-- Quick Create Bar -->
+  <rect x="20" y="62" width="600" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0"/>
+  <text x="36" y="83" font-family="Ubuntu, sans-serif" font-size="12.5" fill="#666666">Take a note...</text>
+  <rect x="632" y="62" width="108" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0"/>
+  <text x="656" y="83" font-family="Ubuntu, sans-serif" font-size="12.5" font-weight="600" fill="#222222">New List</text>
+  <!-- Cards Grid -->
+  <g transform="translate(20, 114)">
+    <rect width="170" height="125" rx="10" fill="#FEF3B8" stroke="#E4D17A"/>
+    <text x="12" y="24" font-family="Ubuntu, sans-serif" font-size="13" font-weight="600" fill="#1F1F1F">Quick Reminder</text>
+    <text x="12" y="48" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">Ubuntu 24.04 Release</text>
+    <text x="12" y="68" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">• Test DEB install</text>
+    <text x="12" y="86" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">• Verify AppImage</text>
+  </g>
+  <g transform="translate(204, 114)">
+    <rect width="170" height="125" rx="10" fill="#D8F3DC" stroke="#9FD4A8"/>
+    <text x="12" y="24" font-family="Ubuntu, sans-serif" font-size="13" font-weight="600" fill="#1F1F1F">Weekend Errands</text>
+    <text x="12" y="48" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">☐ Buy coffee beans</text>
+    <text x="12" y="68" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">☐ Drop off package</text>
+    <text x="12" y="86" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">✓ Water plants</text>
+  </g>
+  <g transform="translate(388, 114)">
+    <rect width="170" height="125" rx="10" fill="#FADCE6" stroke="#DFA9BC"/>
+    <text x="12" y="24" font-family="Ubuntu, sans-serif" font-size="13" font-weight="600" fill="#1F1F1F">Call Dentist</text>
+    <text x="12" y="48" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">Tomorrow 10:30 AM</text>
+    <text x="12" y="68" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">Ask about Friday</text>
+  </g>
+  <g transform="translate(572, 114)">
+    <rect width="168" height="125" rx="10" fill="#E8DDF8" stroke="#BFA9E2"/>
+    <text x="12" y="24" font-family="Ubuntu, sans-serif" font-size="13" font-weight="600" fill="#1F1F1F">Reading List</text>
+    <text x="12" y="48" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">The Rust Book</text>
+    <text x="12" y="68" font-family="Ubuntu, sans-serif" font-size="12" fill="#2B2B2B">GTK4 Documentation</text>
+  </g>
+</svg>

@@ -1,0 +1,195 @@
+/* Stickly GTK4 Stylesheet — Minimal Physical Sticky Notes */
+
+window.sticky-window {
+    background-color: transparent;
+    border-radius: 10px;
+}
+
+.sticky-frame {
+    border-radius: 10px;
+    border-width: 1px;
+    border-style: solid;
+    color: #1F1F1F;
+}
+
+.sticky-header {
+    padding: 4px 6px;
+    border-top-left-radius: 9px;
+    border-top-right-radius: 9px;
+}
+
+.sticky-title-entry {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #1F1F1F;
+    padding: 2px 4px;
+    min-height: 24px;
+}
+
+.sticky-icon-btn {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    border-radius: 6px;
+    padding: 3px;
+    min-width: 22px;
+    min-height: 22px;
+    color: #3A3A3A;
+}
+
+.sticky-icon-btn:hover {
+    background-color: rgba(0, 0, 0, 0.08);
+}
+
+.sticky-textview,
+.sticky-textview text {
+    background-color: transparent;
+    color: #1F1F1F;
+    font-size: 13px;
+}
+
+.sticky-textview {
+    padding: 8px 10px;
+}
+
+/* Pastel Note Themes */
+.note-yellow {
+    background-color: #FEF3B8;
+    border-color: #E4D17A;
+}
+.note-yellow .sticky-header {
+    background-color: #F8E89A;
+}
+
+.note-blue {
+    background-color: #D8ECFC;
+    border-color: #A2CAE8;
+}
+.note-blue .sticky-header {
+    background-color: #C3E1FA;
+}
+
+.note-green {
+    background-color: #D8F3DC;
+    border-color: #9FD4A8;
+}
+.note-green .sticky-header {
+    background-color: #C2EAC8;
+}
+
+.note-pink {
+    background-color: #FADCE6;
+    border-color: #DFA9BC;
+}
+.note-pink .sticky-header {
+    background-color: #F4C8D7;
+}
+
+.note-purple {
+    background-color: #E8DDF8;
+    border-color: #BFA9E2;
+}
+.note-purple .sticky-header {
+    background-color: #DACAF3;
+}
+
+.note-white {
+    background-color: #FAFAFA;
+    border-color: #D4D4D4;
+}
+.note-white .sticky-header {
+    background-color: #EFEFEF;
+}
+
+/* Checklist styling */
+.checklist-container {
+    padding: 6px 8px;
+}
+
+.checklist-list,
+.checklist-completed {
+    background-color: transparent;
+}
+
+.checklist-list row,
+.checklist-completed row {
+    background-color: transparent;
+    padding: 2px 0;
+}
+
+.checklist-entry {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: #1F1F1F;
+    font-size: 13px;
+    padding: 2px 4px;
+    min-height: 22px;
+}
+
+.checklist-completed-label {
+    color: #1F1F1F;
+    opacity: 0.55;
+    font-size: 12.5px;
+    text-decoration-line: line-through;
+}
+
+.checklist-section-header {
+    font-size: 11.5px;
+    font-weight: 600;
+    opacity: 0.65;
+    margin-top: 4px;
+}
+
+/* Colour Swatches */
+.color-swatch {
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    border-radius: 999px;
+    border-width: 1px;
+    border-style: solid;
+    color: #1F1F1F;
+}
+
+.swatch-yellow { background-color: #FEF3B8; border-color: #D4BC50; }
+.swatch-blue   { background-color: #D8ECFC; border-color: #7BB5E0; }
+.swatch-green  { background-color: #D8F3DC; border-color: #7BC286; }
+.swatch-pink   { background-color: #FADCE6; border-color: #D588A4; }
+.swatch-purple { background-color: #E8DDF8; border-color: #A88AD8; }
+.swatch-white  { background-color: #FAFAFA; border-color: #BDBDBD; }
+
+/* Notes Manager Cards */
+.note-card {
+    border-radius: 10px;
+    border-width: 1px;
+    border-style: solid;
+    padding: 10px;
+    color: #1F1F1F;
+    min-width: 185px;
+}
+
+.note-card-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #1F1F1F;
+}
+
+.note-card-preview {
+    font-size: 12.5px;
+    color: #2B2B2B;
+    opacity: 0.85;
+}
+
+.quick-create-btn {
+    border-radius: 8px;
+    padding: 6px 12px;
+}
+
+.heading {
+    font-weight: 700;
+    font-size: 13px;
+}

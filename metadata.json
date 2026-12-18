@@ -1,0 +1,6 @@
+{
+  "name": "Stickly",
+  "description": "Lightweight native Ubuntu sticky notes application built with Rust, GTK4, and SQLite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
