@@ -9,7 +9,7 @@
 *.AppImage
 /Stickly.AppDir/
 
-# Never store personal user notes or database backups in Git
+# Never store personal user notes, database backups, or OAuth secrets in Git
 *.db
 *.db-wal
 *.db-shm
@@ -17,6 +17,10 @@
 *.sqlite3
 *stickly-backup*.json
 /.local/
+.env
+.env.*
+!.env.example
+*oauth*.json
 
 # Editor / OS temporary files
 .DS_Store
