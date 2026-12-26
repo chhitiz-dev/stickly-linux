@@ -751,6 +751,11 @@ fn build_integration_card(
         .build();
     status_lbl.add_css_class("oauth-status-label");
 
+    let sync_btn = gtk4::Button::builder()
+        .label("Sync Now")
+        .visible(false)
+        .tooltip_text("Pull meetings and events from Google Calendar")
+        .build();
     let primary_btn = gtk4::Button::builder()
         .label(provider.connect_button_label())
         .sensitive(true)
@@ -762,28 +767,50 @@ fn build_integration_card(
     disconnect_btn.add_css_class("destructive-action");
 
     top.append(&status_lbl);
+    top.append(&sync_btn);
     top.append(&primary_btn);
     top.append(&disconnect_btn);
 
     let meta_lbl = gtk4::Label::builder().xalign(0.0).wrap(true).build();
     meta_lbl.add_css_class("settings-hint");
 
+    let sync_lbl = gtk4::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .visible(false)
+        .build();
+    sync_lbl.add_css_class("settings-hint");
+
     card.append(&top);
     card.append(&meta_lbl);
+    card.append(&sync_lbl);
 
     let apply_ui: Rc<dyn Fn(AuthStatus)> = {
         let s_weak = status_lbl.downgrade();
         let m_weak = meta_lbl.downgrade();
+        let sb_weak = sync_btn.downgrade();
+        let sl_weak = sync_lbl.downgrade();
         let p_weak = primary_btn.downgrade();
         let d_weak = disconnect_btn.downgrade();
+        let mgr_weak = Rc::downgrade(manager);
         let desc = note_text.to_string();
         Rc::new(move |status: AuthStatus| {
-            let (Some(s_lbl), Some(m_lbl), Some(p_btn), Some(d_btn)) = (
+            let (
+                Some(s_lbl),
+                Some(m_lbl),
+                Some(s_btn),
+                Some(sy_lbl),
+                Some(p_btn),
+                Some(d_btn),
+            ) = (
                 s_weak.upgrade(),
                 m_weak.upgrade(),
+                sb_weak.upgrade(),
+                sl_weak.upgrade(),
                 p_weak.upgrade(),
                 d_weak.upgrade(),
-            ) else {
+            )
+            else {
                 return;
             };
             s_lbl.remove_css_class("oauth-status-connected");
@@ -798,12 +825,24 @@ fn build_integration_card(
             };
             m_lbl.set_text(&format!("{desc} {cfg_hint}"));
 
+            let (syncing_now, last_info) = mgr_weak
+                .upgrade()
+                .map(|m| (m.is_calendar_syncing(provider), m.last_sync_info(provider)))
+                .unwrap_or((false, None));
+            if let Some(info) = last_info {
+                sy_lbl.set_text(&info);
+                sy_lbl.set_visible(true);
+            } else {
+                sy_lbl.set_visible(false);
+            }
+
             match &status {
                 AuthStatus::NotConnected => {
                     s_lbl.set_text(&format!(
                         "{} • Local SQLite remains primary storage.",
                         status.label()
                     ));
+                    s_btn.set_visible(false);
                     p_btn.set_label(provider.connect_button_label());
                     p_btn.set_sensitive(true);
                     p_btn.set_tooltip_text(Some(if configured {
@@ -819,6 +858,7 @@ fn build_integration_card(
                         "{} • Waiting for browser authentication...",
                         status.label()
                     ));
+                    s_btn.set_visible(false);
                     p_btn.set_label("Cancel");
                     p_btn.set_sensitive(true);
                     p_btn.set_tooltip_text(Some("Cancel pending authentication"));
@@ -837,6 +877,10 @@ fn build_integration_card(
                         ),
                     };
                     s_lbl.set_text(&label);
+                    let show_sync = provider == CalendarProvider::Google;
+                    s_btn.set_visible(show_sync);
+                    s_btn.set_sensitive(show_sync && !syncing_now);
+                    s_btn.set_label(if syncing_now { "Syncing..." } else { "Sync Now" });
                     p_btn.set_label("Reconnect");
                     p_btn.set_sensitive(true);
                     p_btn.set_tooltip_text(Some("Re-authenticate in your default browser"));
@@ -848,6 +892,7 @@ fn build_integration_card(
                         "{} • {reason} Local SQLite calendar remains active.",
                         status.label()
                     ));
+                    s_btn.set_visible(false);
                     p_btn.set_label("Reconnect");
                     p_btn.set_sensitive(true);
                     p_btn.set_tooltip_text(Some("Retry OAuth authentication"));
@@ -878,6 +923,35 @@ fn build_integration_card(
 
     apply_ui(manager.oauth_status(provider));
     run_probe();
+
+    // Manual Sync Now action (pulls Google Calendar meetings into local SQLite)
+    let mgr_weak = Rc::downgrade(manager);
+    let apply_sync = Rc::clone(&apply_ui);
+    let sb_weak = sync_btn.downgrade();
+    let sl_weak = sync_lbl.downgrade();
+    sync_btn.connect_clicked(move |_| {
+        let Some(mgr) = mgr_weak.upgrade() else {
+            return;
+        };
+        if mgr.is_calendar_syncing(provider) {
+            return;
+        }
+        if let Some(btn) = sb_weak.upgrade() {
+            btn.set_sensitive(false);
+            btn.set_label("Syncing...");
+        }
+        if let Some(lbl) = sl_weak.upgrade() {
+            lbl.set_text("Syncing Google Calendar...");
+            lbl.set_visible(true);
+        }
+        let apply_cb = Rc::downgrade(&apply_sync);
+        let mgr_cb = Rc::downgrade(&mgr);
+        mgr.sync_calendar_provider(provider, move |_| {
+            if let (Some(f), Some(m)) = (apply_cb.upgrade(), mgr_cb.upgrade()) {
+                f(m.oauth_status(provider));
+            }
+        });
+    });
 
     // Primary action: Connect / Reconnect / Cancel
     let mgr_weak = Rc::downgrade(manager);

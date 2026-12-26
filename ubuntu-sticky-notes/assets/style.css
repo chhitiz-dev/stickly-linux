@@ -644,3 +644,8 @@ window.sticky-window {
     border-radius: 6px;
     padding: 6px 8px;
 }
+
+.calendar-badge-google {
+    background-color: alpha(#1A73E8, 0.16);
+    color: #1A73E8;
+}

@@ -7,6 +7,7 @@ use crate::models::{
     CalendarReminder, CalendarSchedule, DateFormat, ListStyle, NoteType, NoteWithItems, TimeFormat,
 };
 use crate::note_manager::NoteManager;
+use crate::oauth::CalendarProvider;
 use crate::settings;
 use gtk4::gio;
 use gtk4::glib;
@@ -287,6 +288,7 @@ impl WorkspaceWindow {
             sched_count_label,
             sched_search,
             sched_filter,
+            sched_sync_btn,
             sched_add_btn,
             sched_list_box,
         ) = build_scheduled_page();
@@ -372,6 +374,38 @@ impl WorkspaceWindow {
         }
 
         // Wire Scheduled page controls
+        {
+            let ws_weak = Rc::downgrade(&ws);
+            let sync_weak = sched_sync_btn.downgrade();
+            sched_sync_btn.connect_clicked(move |_| {
+                let Some(w) = ws_weak.upgrade() else {
+                    return;
+                };
+                let Some(mgr) = w.manager.upgrade() else {
+                    return;
+                };
+                if mgr.is_calendar_syncing(CalendarProvider::Google) {
+                    return;
+                }
+                if let Some(btn) = sync_weak.upgrade() {
+                    btn.set_sensitive(false);
+                    btn.set_label("Syncing...");
+                }
+                let btn_done = sync_weak.clone();
+                let ws_done = ws_weak.clone();
+                mgr.sync_calendar_provider(CalendarProvider::Google, move |res| {
+                    if let Some(btn) = btn_done.upgrade() {
+                        btn.set_sensitive(true);
+                        btn.set_label("Sync");
+                    }
+                    if let Some(w) = ws_done.upgrade() {
+                        if let Err(err) = res {
+                            w.sched_count_label.set_text(&err);
+                        }
+                    }
+                });
+            });
+        }
         {
             let ws_weak = Rc::downgrade(&ws);
             sched_add_btn.connect_clicked(move |_| {
@@ -743,7 +777,9 @@ impl WorkspaceWindow {
             return;
         }
 
+        let provider_map = mgr.list_synced_provider_map();
         for (display_date, sched, rems) in items {
+            let source = provider_map.get(&sched.id).map(String::as_str);
             let row = self.build_schedule_row(
                 display_date,
                 &sched,
@@ -751,6 +787,7 @@ impl WorkspaceWindow {
                 st.date_format,
                 st.time_format,
                 None,
+                source,
             );
             self.sched_list_box.append(&row);
         }
@@ -795,6 +832,7 @@ impl WorkspaceWindow {
             return;
         }
 
+        let provider_map = mgr.list_synced_provider_map();
         match mode {
             CalendarViewMode::Today => {
                 let all_day: Vec<&ScheduleOccurrence> =
@@ -805,8 +843,14 @@ impl WorkspaceWindow {
                 if !all_day.is_empty() {
                     self.cal_list_box.append(&group_heading("ALL DAY"));
                     for occ in &all_day {
-                        let row =
-                            self.build_occurrence_row(occ, st.time_format, now_date, now_time);
+                        let source = provider_map.get(&occ.schedule.id).map(String::as_str);
+                        let row = self.build_occurrence_row(
+                            occ,
+                            st.time_format,
+                            now_date,
+                            now_time,
+                            source,
+                        );
                         self.cal_list_box.append(&row);
                     }
                 }
@@ -815,8 +859,14 @@ impl WorkspaceWindow {
                         self.cal_list_box.append(&group_heading("SCHEDULED"));
                     }
                     for occ in timed {
-                        let row =
-                            self.build_occurrence_row(occ, st.time_format, now_date, now_time);
+                        let source = provider_map.get(&occ.schedule.id).map(String::as_str);
+                        let row = self.build_occurrence_row(
+                            occ,
+                            st.time_format,
+                            now_date,
+                            now_time,
+                            source,
+                        );
                         self.cal_list_box.append(&row);
                     }
                 }
@@ -829,7 +879,9 @@ impl WorkspaceWindow {
                         let hdr = occ.display_date.format_group_header(now_date);
                         self.cal_list_box.append(&group_heading(&hdr));
                     }
-                    let row = self.build_occurrence_row(occ, st.time_format, now_date, now_time);
+                    let source = provider_map.get(&occ.schedule.id).map(String::as_str);
+                    let row =
+                        self.build_occurrence_row(occ, st.time_format, now_date, now_time, source);
                     self.cal_list_box.append(&row);
                 }
             }
@@ -842,6 +894,7 @@ impl WorkspaceWindow {
         time_fmt: TimeFormat,
         now_date: CivilDate,
         now_time: crate::calendar_logic::CivilTime,
+        source_provider: Option<&str>,
     ) -> gtk4::Box {
         let badge = occ.status_badge(now_date, now_time);
         let time_text = occ.time_label_with_format(time_fmt);
@@ -851,9 +904,11 @@ impl WorkspaceWindow {
             &occ.reminders,
             &time_text,
             badge,
+            source_provider,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_schedule_row(
         &self,
         display_date: CivilDate,
@@ -862,9 +917,17 @@ impl WorkspaceWindow {
         date_fmt: DateFormat,
         time_fmt: TimeFormat,
         badge: Option<&'static str>,
+        source_provider: Option<&str>,
     ) -> gtk4::Box {
         let time_str = format_schedule_when(display_date, sched, date_fmt, time_fmt);
-        self.build_schedule_row_inner(display_date, sched, rems, &time_str, badge)
+        self.build_schedule_row_inner(
+            display_date,
+            sched,
+            rems,
+            &time_str,
+            badge,
+            source_provider,
+        )
     }
 
     fn build_schedule_row_inner(
@@ -874,6 +937,7 @@ impl WorkspaceWindow {
         rems: &[CalendarReminder],
         when_label: &str,
         badge: Option<&'static str>,
+        source_provider: Option<&str>,
     ) -> gtk4::Box {
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -917,6 +981,13 @@ impl WorkspaceWindow {
                 b.add_css_class("calendar-badge-overdue");
             }
             top_row.append(&b);
+        }
+
+        if source_provider == Some("google") {
+            let g_badge = gtk4::Label::new(Some("Google"));
+            g_badge.add_css_class("calendar-status-badge");
+            g_badge.add_css_class("calendar-badge-google");
+            top_row.append(&g_badge);
         }
 
         let spacer = gtk4::Box::builder().hexpand(true).build();
@@ -1370,11 +1441,13 @@ fn build_nav_button(icon_name: &str, label: &str) -> gtk4::Button {
     btn
 }
 
+#[allow(clippy::type_complexity)]
 fn build_scheduled_page() -> (
     gtk4::Box,
     gtk4::Label,
     gtk4::SearchEntry,
     gtk4::DropDown,
+    gtk4::Button,
     gtk4::Button,
     gtk4::Box,
 ) {
@@ -1411,6 +1484,12 @@ fn build_scheduled_page() -> (
     titles.append(&heading);
     titles.append(&count_lbl);
 
+    let sync_btn = gtk4::Button::builder()
+        .label("Sync")
+        .valign(gtk4::Align::Center)
+        .tooltip_text("Pull meetings and events from connected Google Calendar")
+        .build();
+
     let add_btn = gtk4::Button::builder()
         .label("Add Schedule")
         .valign(gtk4::Align::Center)
@@ -1418,6 +1497,7 @@ fn build_scheduled_page() -> (
     add_btn.add_css_class("suggested-action");
 
     header.append(&titles);
+    header.append(&sync_btn);
     header.append(&add_btn);
 
     let controls = gtk4::Box::builder()
@@ -1445,7 +1525,7 @@ fn build_scheduled_page() -> (
     page.append(&header);
     page.append(&controls);
     page.append(&scroll);
-    (page, count_lbl, search, filter, add_btn, list_box)
+    (page, count_lbl, search, filter, sync_btn, add_btn, list_box)
 }
 
 #[allow(clippy::type_complexity)]

@@ -34,6 +34,8 @@ pub struct NoteManager {
     oauth_statuses: RefCell<[AuthStatus; 2]>,
     oauth_cancels: RefCell<[Option<Arc<AtomicBool>>; 2]>,
     oauth_gens: RefCell<[u64; 2]>,
+    sync_in_progress: RefCell<[bool; 2]>,
+    last_sync_info: RefCell<[Option<String>; 2]>,
     secret_service_status: RefCell<Option<SecretServiceStatus>>,
     tray_hold_guard: RefCell<Option<gio::ApplicationHoldGuard>>,
     shutting_down: Cell<bool>,
@@ -53,6 +55,8 @@ impl NoteManager {
             oauth_statuses: RefCell::new([AuthStatus::NotConnected, AuthStatus::NotConnected]),
             oauth_cancels: RefCell::new([None, None]),
             oauth_gens: RefCell::new([0, 0]),
+            sync_in_progress: RefCell::new([false, false]),
+            last_sync_info: RefCell::new([None, None]),
             secret_service_status: RefCell::new(None),
             tray_hold_guard: RefCell::new(None),
             shutting_down: Cell::new(false),
@@ -138,6 +142,8 @@ impl NoteManager {
                 return;
             }
             mgr.oauth_cancels.borrow_mut()[provider.index()] = None;
+            let connected_google = matches!(outcome, OAuthFlowOutcome::Connected { .. })
+                && provider == CalendarProvider::Google;
             let next = match outcome {
                 OAuthFlowOutcome::Connected { account } => AuthStatus::Connected { account },
                 OAuthFlowOutcome::Cancelled => AuthStatus::NotConnected,
@@ -145,6 +151,118 @@ impl NoteManager {
             };
             mgr.set_oauth_status(provider, next.clone());
             on_update(next);
+            if connected_google {
+                mgr.sync_calendar_provider(CalendarProvider::Google, |_| {});
+            }
+        });
+    }
+
+    pub fn is_calendar_syncing(&self, provider: CalendarProvider) -> bool {
+        self.sync_in_progress.borrow()[provider.index()]
+    }
+
+    pub fn last_sync_info(&self, provider: CalendarProvider) -> Option<String> {
+        self.last_sync_info.borrow()[provider.index()].clone()
+    }
+
+    pub fn list_synced_provider_map(&self) -> HashMap<String, String> {
+        self.db
+            .borrow()
+            .list_synced_provider_map()
+            .unwrap_or_default()
+    }
+
+    /// Pulls meetings/events from the external calendar provider into local SQLite storage.
+    pub fn sync_calendar_provider<F: Fn(Result<String, String>) + 'static>(
+        self: &Rc<Self>,
+        provider: CalendarProvider,
+        on_done: F,
+    ) {
+        if provider != CalendarProvider::Google {
+            let msg = "Outlook event sync is not yet implemented.".to_string();
+            on_done(Err(msg));
+            return;
+        }
+        if self.sync_in_progress.borrow()[provider.index()] {
+            return;
+        }
+        let Some(config) = oauth::load_provider_config(provider) else {
+            let msg = "Google OAuth config is missing.".to_string();
+            self.last_sync_info.borrow_mut()[provider.index()] = Some(msg.clone());
+            on_done(Err(msg));
+            return;
+        };
+
+        self.sync_in_progress.borrow_mut()[provider.index()] = true;
+        self.last_sync_info.borrow_mut()[provider.index()] =
+            Some("Syncing Google Calendar...".to_string());
+
+        let (tx, rx) = async_channel::bounded::<Result<Vec<oauth::SyncedExternalEvent>, String>>(1);
+        thread::spawn(move || {
+            let res = oauth::fetch_google_calendar_events(&config);
+            let _ = tx.send_blocking(res);
+        });
+
+        let mgr_weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(fetch_res) = rx.recv().await else {
+                if let Some(mgr) = mgr_weak.upgrade() {
+                    mgr.sync_in_progress.borrow_mut()[provider.index()] = false;
+                }
+                return;
+            };
+            let Some(mgr) = mgr_weak.upgrade() else {
+                return;
+            };
+            mgr.sync_in_progress.borrow_mut()[provider.index()] = false;
+
+            let result = match fetch_res {
+                Ok(events) => {
+                    let total = events.len();
+                    let Some(note_id) = mgr.ensure_default_calendar_note_id() else {
+                        let msg = "Could not create local Calendar Note for synced events."
+                            .to_string();
+                        mgr.last_sync_info.borrow_mut()[provider.index()] = Some(msg.clone());
+                        on_done(Err(msg));
+                        return;
+                    };
+                    let upsert_res = mgr.db.borrow_mut().upsert_synced_events(&note_id, &events);
+                    match upsert_res {
+                        Ok(stats) => {
+                            let summary = if total == 0 {
+                                "Synced — no meetings found in primary calendar (-30d to +180d)."
+                                    .to_string()
+                            } else {
+                                format!(
+                                    "Synced {total} event(s) ({} new, {} updated, {} cancelled).",
+                                    stats.added, stats.updated, stats.cancelled
+                                )
+                            };
+                            settings::log_startup(&format!("Google Calendar: {summary}"));
+                            if let Some(win) = mgr.open_windows.borrow().get(&note_id).cloned() {
+                                win.reload_calendar();
+                            }
+                            mgr.refresh_manager_if_open();
+                            Ok(summary)
+                        }
+                        Err(err) => {
+                            let msg = format!("Failed saving synced events: {err}");
+                            settings::log_startup(&msg);
+                            Err(msg)
+                        }
+                    }
+                }
+                Err(err) => {
+                    settings::log_startup(&format!("Google Calendar sync failed: {err}"));
+                    Err(err)
+                }
+            };
+
+            let info = match &result {
+                Ok(msg) | Err(msg) => msg.clone(),
+            };
+            mgr.last_sync_info.borrow_mut()[provider.index()] = Some(info);
+            on_done(result);
         });
     }
 
@@ -165,6 +283,7 @@ impl NoteManager {
         self.cancel_oauth_flow(provider);
         oauth::clear_refresh_token(provider)?;
         self.set_oauth_status(provider, AuthStatus::NotConnected);
+        self.last_sync_info.borrow_mut()[provider.index()] = None;
         Ok(())
     }
 
@@ -188,6 +307,18 @@ impl NoteManager {
 
         // Keep an application hold guard so hiding/closing notes leaves Stickly in the tray.
         self.ensure_tray_hold();
+
+        // Silently pull Google Calendar events on startup if configured and already connected.
+        if oauth::load_provider_config(CalendarProvider::Google).is_some() {
+            let mgr_weak = Rc::downgrade(self);
+            self.probe_oauth_connection(CalendarProvider::Google, move |_, auth| {
+                if matches!(auth, AuthStatus::Connected { .. }) {
+                    if let Some(mgr) = mgr_weak.upgrade() {
+                        mgr.sync_calendar_provider(CalendarProvider::Google, |_| {});
+                    }
+                }
+            });
+        }
 
         if is_autostart {
             if st.show_notes_automatically && st.restore_open_notes {

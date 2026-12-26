@@ -1,3 +1,4 @@
+use crate::calendar_logic::{format_datetime, CivilDate, CivilTime};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::glib::variant::ToVariant;
@@ -20,9 +21,16 @@ const SECRET_SERVICE_PATH: &str = "/org/freedesktop/secrets";
 const OAUTH_TIMEOUT_SECS: u64 = 180;
 const MAX_CALLBACK_BYTES: usize = 8192;
 const DBUS_TIMEOUT_MS: i32 = 3000;
+const SYNC_PAST_DAYS: i32 = 30;
+const SYNC_FUTURE_DAYS: i32 = 180;
+const MAX_SYNC_PAGES: usize = 5;
+const MAX_EVENT_DESC_BYTES: usize = 8192;
 
 const GOOGLE_AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
+const GOOGLE_CALENDAR_PRIMARY_ID: &str = "primary";
+const GOOGLE_CALENDAR_EVENTS_ENDPOINT: &str =
+    "https://www.googleapis.com/calendar/v3/calendars/primary/events";
 const GOOGLE_CALENDAR_SCOPE: &str = "openid email https://www.googleapis.com/auth/calendar.events";
 
 const MICROSOFT_GRAPH_SCOPE: &str = "openid email offline_access User.Read Calendars.ReadWrite";
@@ -231,6 +239,80 @@ pub enum OAuthFlowOutcome {
     Connected { account: Option<String> },
     Cancelled,
     Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncedExternalEvent {
+    pub provider: CalendarProvider,
+    pub external_calendar_id: String,
+    pub external_event_id: String,
+    pub external_updated_at: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub start_datetime: String,
+    pub end_datetime: String,
+    pub is_all_day: bool,
+    pub timezone: String,
+    pub is_cancelled: bool,
+    pub reminder_minutes: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleEventsResponse {
+    #[serde(default)]
+    items: Vec<GoogleEvent>,
+    #[serde(default, rename = "nextPageToken")]
+    next_page_token: Option<String>,
+    #[serde(default, rename = "timeZone")]
+    time_zone: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleEvent {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    location: Option<String>,
+    #[serde(default, rename = "hangoutLink")]
+    hangout_link: Option<String>,
+    #[serde(default)]
+    updated: Option<String>,
+    #[serde(default)]
+    start: Option<GoogleEventDateTime>,
+    #[serde(default)]
+    end: Option<GoogleEventDateTime>,
+    #[serde(default)]
+    reminders: Option<GoogleReminders>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleEventDateTime {
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default, rename = "dateTime")]
+    date_time: Option<String>,
+    #[serde(default, rename = "timeZone")]
+    time_zone: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleReminders {
+    #[serde(default)]
+    overrides: Vec<GoogleReminderOverride>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GoogleReminderOverride {
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    minutes: Option<i32>,
 }
 
 /// Returns `$XDG_CONFIG_HOME/stickly/oauth.json` (client config only; never stores tokens).
@@ -1325,6 +1407,348 @@ pub fn clear_refresh_token(provider: CalendarProvider) -> Result<(), String> {
     SystemCredentialStore.clear(provider)
 }
 
+/// Fetches meetings and events from the user's primary Google Calendar into normalized structs.
+/// Tokens are passed strictly via stdin pipes (never process arguments, SQLite, or logs).
+pub fn fetch_google_calendar_events(
+    config: &ProviderOAuthConfig,
+) -> Result<Vec<SyncedExternalEvent>, String> {
+    let store = SystemCredentialStore;
+    let cred = store
+        .lookup(CalendarProvider::Google)?
+        .ok_or_else(|| {
+            "Google Calendar is not connected. Click Connect Google first.".to_string()
+        })?;
+    let access_token = refresh_google_access_token(config, &cred.refresh_token)?;
+
+    let now_utc = glib::DateTime::now_utc()
+        .map_err(|_| "Could not read current UTC time for calendar sync.".to_string())?;
+    let time_min = now_utc
+        .add_days(-SYNC_PAST_DAYS)
+        .and_then(|d| d.format("%Y-%m-%dT%H:%M:%SZ"))
+        .map_err(|_| "Could not format sync start timestamp.".to_string())?
+        .to_string();
+    let time_max = now_utc
+        .add_days(SYNC_FUTURE_DAYS)
+        .and_then(|d| d.format("%Y-%m-%dT%H:%M:%SZ"))
+        .map_err(|_| "Could not format sync end timestamp.".to_string())?
+        .to_string();
+
+    let local_tz = {
+        let tz = glib::TimeZone::local().identifier().to_string();
+        if tz.is_empty() {
+            "UTC".to_string()
+        } else {
+            tz
+        }
+    };
+
+    let mut events = Vec::new();
+    let mut page_token: Option<String> = None;
+
+    for _ in 0..MAX_SYNC_PAGES {
+        let mut url = format!(
+            "{GOOGLE_CALENDAR_EVENTS_ENDPOINT}\
+             ?singleEvents=true\
+             &orderBy=startTime\
+             &maxResults=250\
+             &showDeleted=true\
+             &timeMin={}\
+             &timeMax={}",
+            percent_encode(&time_min),
+            percent_encode(&time_max),
+        );
+        if let Some(tok) = page_token.as_deref() {
+            url.push_str("&pageToken=");
+            url.push_str(&percent_encode(tok));
+        }
+
+        let (status, body) = curl_https_get_bearer(&url, &access_token)?;
+        if status == 401 {
+            return Err(
+                "Google Calendar session expired or was revoked. Click Reconnect to sign in again."
+                    .to_string(),
+            );
+        }
+        if status == 403 {
+            return Err(
+                "Google Calendar API access denied (HTTP 403). Verify Google Calendar API is \
+                 enabled in Google Cloud Console and click Reconnect."
+                    .to_string(),
+            );
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!(
+                "Google Calendar API returned HTTP {status}. Check network and try again."
+            ));
+        }
+
+        let page: GoogleEventsResponse = serde_json::from_slice(&body)
+            .map_err(|_| "Invalid JSON returned by Google Calendar API.".to_string())?;
+        let cal_tz = page.time_zone.as_deref().unwrap_or(&local_tz);
+        for raw_ev in page.items {
+            if let Some(parsed) = parse_google_event(raw_ev, cal_tz) {
+                events.push(parsed);
+            }
+        }
+
+        match page.next_page_token.filter(|t| !t.trim().is_empty()) {
+            Some(next) => page_token = Some(next),
+            None => break,
+        }
+    }
+
+    Ok(events)
+}
+
+fn refresh_google_access_token(
+    config: &ProviderOAuthConfig,
+    refresh_token: &str,
+) -> Result<String, String> {
+    let mut body = format!(
+        "grant_type=refresh_token&client_id={}&refresh_token={}",
+        percent_encode(&config.client_id),
+        percent_encode(refresh_token),
+    );
+    if let Some(secret) = config.client_secret.as_deref() {
+        body.push_str("&client_secret=");
+        body.push_str(&percent_encode(secret));
+    }
+
+    // Pass form body via stdin so refresh token and optional client secret stay out of argv.
+    let mut child = Command::new("curl")
+        .args([
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--max-time",
+            "20",
+            "-H",
+            "Content-Type: application/x-www-form-urlencoded",
+            "-X",
+            "POST",
+            "--data-binary",
+            "@-",
+            GOOGLE_TOKEN_ENDPOINT,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                "HTTPS client `curl` is not installed (run: sudo apt install curl).".to_string()
+            } else {
+                format!("Failed to start HTTPS token refresh: {err}")
+            }
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(body.as_bytes())
+            .map_err(|err| format!("Failed writing refresh request body: {err}"))?;
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("Token refresh failed: {err}"))?;
+    if !output.status.success() {
+        return Err("HTTPS token refresh request failed. Check network connection.".to_string());
+    }
+
+    let parsed: TokenResponse = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "Invalid JSON returned by Google token refresh endpoint.".to_string())?;
+    if let Some(err_code) = parsed.error {
+        if err_code == "invalid_grant" {
+            return Err(
+                "Google authorization expired or was revoked. Click Reconnect to sign in again."
+                    .to_string(),
+            );
+        }
+        let detail = parsed.error_description.unwrap_or(err_code);
+        return Err(format!("Google token refresh failed: {detail}"));
+    }
+    parsed
+        .access_token
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| "Google token refresh did not return an access token.".to_string())
+}
+
+fn curl_https_get_bearer(url: &str, access_token: &str) -> Result<(u16, Vec<u8>), String> {
+    if !url.starts_with("https://") {
+        return Err("Refusing non-HTTPS Google Calendar API request.".to_string());
+    }
+    let header_line = format!("Authorization: Bearer {access_token}\n");
+    let mut child = Command::new("curl")
+        .args([
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--max-time",
+            "25",
+            "--write-out",
+            "\n%{http_code}",
+            "-H",
+            "@-",
+            url,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                "HTTPS client `curl` is not installed (run: sudo apt install curl).".to_string()
+            } else {
+                format!("Failed to start HTTPS calendar request: {err}")
+            }
+        })?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(header_line.as_bytes())
+            .map_err(|err| format!("Failed writing authorization header: {err}"))?;
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|err| format!("Calendar fetch failed: {err}"))?;
+    if !output.status.success() {
+        return Err("Could not reach Google Calendar API. Check network connection.".to_string());
+    }
+
+    let raw = output.stdout;
+    let Some(pos) = raw.iter().rposition(|&b| b == b'\n') else {
+        return Err("Unexpected response format from HTTPS client.".to_string());
+    };
+    let status_str = String::from_utf8_lossy(&raw[pos + 1..]);
+    let status_code = status_str.trim().parse::<u16>().unwrap_or(0);
+    Ok((status_code, raw[..pos].to_vec()))
+}
+
+fn parse_rfc3339_to_local(raw: &str) -> Option<(CivilDate, CivilTime)> {
+    let dt = glib::DateTime::from_iso8601(raw.trim(), None).ok()?;
+    let local = dt.to_local().ok()?;
+    let date = CivilDate::new(local.year(), local.month() as u8, local.day_of_month() as u8)?;
+    let time = CivilTime::new(local.hour() as u8, local.minute() as u8)?;
+    Some((date, time))
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn parse_google_event(ev: GoogleEvent, default_tz: &str) -> Option<SyncedExternalEvent> {
+    let external_event_id = ev.id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?;
+    let is_cancelled = ev.status.as_deref() == Some("cancelled");
+
+    let (start_datetime, end_datetime, is_all_day, tz) = if let Some(start) = ev.start {
+        let tz = start
+            .time_zone
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_tz.to_string());
+
+        if let Some(s_date_raw) = start.date.as_deref() {
+            let start_date = CivilDate::parse(s_date_raw)?;
+            // Google Calendar end.date is exclusive for all-day events.
+            let end_date = ev
+                .end
+                .and_then(|e| e.date)
+                .and_then(|e_raw| CivilDate::parse(&e_raw))
+                .map(|ed| if ed > start_date { ed.add_days(-1) } else { start_date })
+                .unwrap_or(start_date);
+            (
+                format_datetime(start_date, None),
+                format_datetime(end_date, None),
+                true,
+                tz,
+            )
+        } else if let Some(s_dt_raw) = start.date_time.as_deref() {
+            let (sd, st) = parse_rfc3339_to_local(s_dt_raw)?;
+            let (ed, et) = ev
+                .end
+                .and_then(|e| e.date_time)
+                .and_then(|e_raw| parse_rfc3339_to_local(&e_raw))
+                .filter(|(d, t)| *d > sd || (*d == sd && *t >= st))
+                .unwrap_or((sd, st));
+            (
+                format_datetime(sd, Some(st)),
+                format_datetime(ed, Some(et)),
+                false,
+                tz,
+            )
+        } else {
+            return None;
+        }
+    } else if is_cancelled {
+        (
+            "1970-01-01".to_string(),
+            "1970-01-01".to_string(),
+            true,
+            default_tz.to_string(),
+        )
+    } else {
+        return None;
+    };
+
+    let title = ev
+        .summary
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "(No title)".to_string());
+
+    let mut desc_parts: Vec<String> = Vec::new();
+    if let Some(d) = ev.description.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        desc_parts.push(d);
+    }
+    if let Some(loc) = ev.location.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        desc_parts.push(format!("Location: {loc}"));
+    }
+    if let Some(link) = ev
+        .hangout_link
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.starts_with("https://"))
+    {
+        desc_parts.push(format!("Meeting link: {link}"));
+    }
+    let full_desc = desc_parts.join("\n\n");
+    let description = truncate_utf8_bytes(&full_desc, MAX_EVENT_DESC_BYTES).to_string();
+
+    let reminder_minutes = ev.reminders.and_then(|r| {
+        r.overrides
+            .into_iter()
+            .filter(|o| o.method.as_deref() == Some("popup"))
+            .filter_map(|o| o.minutes)
+            .filter(|&m| m >= 0)
+            .min()
+    });
+
+    Some(SyncedExternalEvent {
+        provider: CalendarProvider::Google,
+        external_calendar_id: GOOGLE_CALENDAR_PRIMARY_ID.to_string(),
+        external_event_id,
+        external_updated_at: ev.updated,
+        title,
+        description,
+        start_datetime,
+        end_datetime,
+        is_all_day,
+        timezone: tz,
+        is_cancelled,
+        reminder_minutes,
+    })
+}
+
 fn random_urlsafe_token(num_bytes: usize) -> Result<String, String> {
     let mut file = File::open("/dev/urandom").map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; num_bytes];
@@ -1817,5 +2241,68 @@ mod tests {
             extract_account_from_id_token(&fake_jwt).as_deref(),
             Some("calendar@example.org")
         );
+    }
+
+    #[test]
+    fn parse_google_all_day_event_converts_exclusive_end() {
+        let raw = r#"{
+            "id": "evt-allday-1",
+            "status": "confirmed",
+            "summary": "Company Offsite",
+            "start": { "date": "2026-12-26" },
+            "end": { "date": "2026-12-28" },
+            "reminders": { "overrides": [{ "method": "popup", "minutes": 60 }] }
+        }"#;
+        let ev: GoogleEvent = serde_json::from_str(raw).expect("json");
+        let parsed = parse_google_event(ev, "UTC").expect("parsed");
+        assert!(parsed.is_all_day);
+        assert_eq!(parsed.title, "Company Offsite");
+        assert_eq!(parsed.start_datetime, "2026-12-26");
+        assert_eq!(parsed.end_datetime, "2026-12-27");
+        assert_eq!(parsed.reminder_minutes, Some(60));
+        assert!(!parsed.is_cancelled);
+    }
+
+    #[test]
+    fn parse_google_timed_meeting_includes_https_link_and_filters_unsafe_url() {
+        let raw = r#"{
+            "id": "evt-meet-1",
+            "status": "confirmed",
+            "summary": "Sprint Sync",
+            "description": "Weekly standup",
+            "location": "Room B",
+            "hangoutLink": "https://meet.google.com/abc-defg-hij",
+            "start": { "dateTime": "2026-12-26T10:00:00Z", "timeZone": "UTC" },
+            "end": { "dateTime": "2026-12-26T10:45:00Z", "timeZone": "UTC" },
+            "reminders": { "overrides": [{ "method": "email", "minutes": 5 }, { "method": "popup", "minutes": 10 }] }
+        }"#;
+        let ev: GoogleEvent = serde_json::from_str(raw).expect("json");
+        let parsed = parse_google_event(ev, "UTC").expect("parsed");
+        assert!(!parsed.is_all_day);
+        assert_eq!(parsed.reminder_minutes, Some(10));
+        assert!(parsed.description.contains("Weekly standup"));
+        assert!(parsed.description.contains("Location: Room B"));
+        assert!(parsed.description.contains("Meeting link: https://meet.google.com/abc-defg-hij"));
+
+        let unsafe_raw = r#"{
+            "id": "evt-unsafe",
+            "summary": "",
+            "hangoutLink": "javascript:alert(1)",
+            "start": { "date": "2026-12-26" },
+            "end": { "date": "2026-12-27" }
+        }"#;
+        let unsafe_ev: GoogleEvent = serde_json::from_str(unsafe_raw).expect("json");
+        let parsed_unsafe = parse_google_event(unsafe_ev, "UTC").expect("parsed");
+        assert_eq!(parsed_unsafe.title, "(No title)");
+        assert!(!parsed_unsafe.description.contains("javascript:"));
+    }
+
+    #[test]
+    fn parse_google_cancelled_event_sets_flag() {
+        let raw = r#"{ "id": "evt-del-1", "status": "cancelled" }"#;
+        let ev: GoogleEvent = serde_json::from_str(raw).expect("json");
+        let parsed = parse_google_event(ev, "UTC").expect("parsed");
+        assert!(parsed.is_cancelled);
+        assert_eq!(parsed.external_event_id, "evt-del-1");
     }
 }

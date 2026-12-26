@@ -3,6 +3,7 @@ use crate::models::{
     CalendarScheduleWithReminders, ChecklistItem, DateFormat, ListStyle, Note, NoteColor, NoteType,
     NoteWithItems, TextSpan, ThemeMode, TimeFormat, CURRENT_BACKUP_SCHEMA_VERSION,
 };
+use crate::oauth::SyncedExternalEvent;
 use gtk4::glib;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::HashMap;
@@ -10,6 +11,7 @@ use std::error::Error;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 const LATEST_SCHEMA_VERSION: i32 = 5;
 
@@ -50,6 +52,13 @@ impl From<std::io::Error> for DbError {
     fn from(value: std::io::Error) -> Self {
         Self::Io(value)
     }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SyncApplyStats {
+    pub added: usize,
+    pub updated: usize,
+    pub cancelled: usize,
 }
 
 pub struct Database {
@@ -891,6 +900,154 @@ impl Database {
         self.attach_reminders_batch(schedules)
     }
 
+    pub fn upsert_synced_events(
+        &mut self,
+        note_id: &str,
+        events: &[SyncedExternalEvent],
+    ) -> Result<SyncApplyStats, DbError> {
+        let mut stats = SyncApplyStats::default();
+        let now = now_unix_secs();
+        let tx = self.conn.transaction()?;
+
+        for ev in events {
+            let provider = ev.provider.as_str();
+            let existing_id: Option<String> = tx
+                .query_row(
+                    "SELECT schedule_id FROM calendar_sync \
+                     WHERE provider = ?1 AND external_calendar_id = ?2 AND external_event_id = ?3",
+                    params![provider, ev.external_calendar_id, ev.external_event_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+
+            if let Some(schedule_id) = existing_id {
+                if ev.is_cancelled {
+                    tx.execute(
+                        "UPDATE calendar_schedules \
+                         SET is_cancelled = 1, updated_at = ?1 WHERE id = ?2",
+                        params![now, schedule_id],
+                    )?;
+                    stats.cancelled += 1;
+                } else {
+                    tx.execute(
+                        "
+                        UPDATE calendar_schedules SET
+                            title          = ?1,
+                            description    = ?2,
+                            start_datetime = ?3,
+                            end_datetime   = ?4,
+                            is_all_day     = ?5,
+                            timezone       = ?6,
+                            is_cancelled   = 0,
+                            updated_at     = ?7
+                        WHERE id = ?8
+                        ",
+                        params![
+                            ev.title,
+                            ev.description,
+                            ev.start_datetime,
+                            ev.end_datetime,
+                            i32::from(ev.is_all_day),
+                            ev.timezone,
+                            now,
+                            schedule_id,
+                        ],
+                    )?;
+                    if let Some(min) = ev.reminder_minutes {
+                        let rem = CalendarReminder::new(&schedule_id, min);
+                        Self::replace_calendar_reminders_tx(&tx, &schedule_id, &[rem])?;
+                    }
+                    stats.updated += 1;
+                }
+
+                tx.execute(
+                    "
+                    UPDATE calendar_sync SET
+                        external_updated_at = ?1,
+                        last_synced_at      = ?2,
+                        sync_status         = 'synced',
+                        sync_error          = NULL
+                    WHERE provider = ?3 AND external_calendar_id = ?4 AND external_event_id = ?5
+                    ",
+                    params![
+                        ev.external_updated_at,
+                        now,
+                        provider,
+                        ev.external_calendar_id,
+                        ev.external_event_id,
+                    ],
+                )?;
+            } else if !ev.is_cancelled {
+                let schedule_id = Uuid::new_v4().to_string();
+                let sched = CalendarSchedule {
+                    id: schedule_id.clone(),
+                    note_id: note_id.to_string(),
+                    title: ev.title.clone(),
+                    description: ev.description.clone(),
+                    start_datetime: ev.start_datetime.clone(),
+                    end_datetime: ev.end_datetime.clone(),
+                    is_all_day: ev.is_all_day,
+                    timezone: ev.timezone.clone(),
+                    recurrence_rule: None,
+                    recurrence_end_date: None,
+                    recurrence_count: None,
+                    parent_schedule_id: None,
+                    exception_date: None,
+                    is_cancelled: false,
+                    created_at: now,
+                    updated_at: now,
+                };
+                Self::upsert_calendar_schedule_tx(&tx, &sched)?;
+                if let Some(min) = ev.reminder_minutes {
+                    let rem = CalendarReminder::new(&schedule_id, min);
+                    Self::replace_calendar_reminders_tx(&tx, &schedule_id, &[rem])?;
+                }
+                tx.execute(
+                    "
+                    INSERT INTO calendar_sync (
+                        id, schedule_id, provider, external_calendar_id, external_event_id,
+                        external_updated_at, last_synced_at, sync_status, sync_error
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'synced', NULL)
+                    ",
+                    params![
+                        Uuid::new_v4().to_string(),
+                        schedule_id,
+                        provider,
+                        ev.external_calendar_id,
+                        ev.external_event_id,
+                        ev.external_updated_at,
+                        now,
+                    ],
+                )?;
+                stats.added += 1;
+            }
+        }
+
+        if stats.added > 0 || stats.updated > 0 || stats.cancelled > 0 {
+            tx.execute(
+                "UPDATE notes SET updated_at = ?1 WHERE id = ?2",
+                params![now, note_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(stats)
+    }
+
+    pub fn list_synced_provider_map(&self) -> Result<HashMap<String, String>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT schedule_id, provider FROM calendar_sync")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (id, provider) = row?;
+            map.insert(id, provider);
+        }
+        Ok(map)
+    }
+
     fn upsert_calendar_schedule_tx(
         tx: &Transaction<'_>,
         s: &CalendarSchedule,
@@ -1653,5 +1810,89 @@ mod tests {
         let _ = fs::remove_file(&tmp);
         let _ = fs::remove_file(tmp.with_extension("db-wal"));
         let _ = fs::remove_file(tmp.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn upsert_synced_events_inserts_updates_cancels_and_preserves_local() {
+        use crate::oauth::CalendarProvider;
+
+        let mut db = Database::open_in_memory().expect("open in-memory");
+        let cal = Note::new(NoteType::Calendar, NoteColor::Yellow);
+        db.create_note(&cal).expect("create cal note");
+
+        let local = CalendarSchedule {
+            id: "local-1".to_string(),
+            note_id: cal.id.clone(),
+            title: "Local Dentist".to_string(),
+            description: String::new(),
+            start_datetime: "2026-12-27T09:00".to_string(),
+            end_datetime: "2026-12-27T10:00".to_string(),
+            is_all_day: false,
+            timezone: "UTC".to_string(),
+            recurrence_rule: None,
+            recurrence_end_date: None,
+            recurrence_count: None,
+            parent_schedule_id: None,
+            exception_date: None,
+            is_cancelled: false,
+            created_at: 100,
+            updated_at: 100,
+        };
+        db.save_calendar_schedule(&local, &[])
+            .expect("save local schedule");
+
+        let ev = SyncedExternalEvent {
+            provider: CalendarProvider::Google,
+            external_calendar_id: "primary".to_string(),
+            external_event_id: "g-evt-1".to_string(),
+            external_updated_at: Some("2026-12-26T08:00:00Z".to_string()),
+            title: "Team Standup".to_string(),
+            description: "Daily sync".to_string(),
+            start_datetime: "2026-12-26T10:00".to_string(),
+            end_datetime: "2026-12-26T10:30".to_string(),
+            is_all_day: false,
+            timezone: "UTC".to_string(),
+            is_cancelled: false,
+            reminder_minutes: Some(10),
+        };
+
+        let s1 = db
+            .upsert_synced_events(&cal.id, std::slice::from_ref(&ev))
+            .expect("insert synced");
+        assert_eq!(s1.added, 1);
+        assert_eq!(s1.updated, 0);
+
+        let mut ev_updated = ev.clone();
+        ev_updated.title = "Team Standup (Moved)".to_string();
+        let s2 = db
+            .upsert_synced_events(&cal.id, &[ev_updated])
+            .expect("update synced");
+        assert_eq!(s2.added, 0);
+        assert_eq!(s2.updated, 1);
+
+        let active = db.list_all_calendar_schedules_active().expect("list active");
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().any(|(s, _)| s.title == "Local Dentist"));
+        let synced = active
+            .iter()
+            .find(|(s, _)| s.title == "Team Standup (Moved)")
+            .expect("updated meeting present");
+        assert_eq!(synced.1.len(), 1);
+        assert_eq!(synced.1[0].reminder_offset_min, 10);
+
+        let providers = db.list_synced_provider_map().expect("provider map");
+        assert_eq!(providers.get(&synced.0.id).map(String::as_str), Some("google"));
+        assert!(!providers.contains_key("local-1"));
+
+        let mut ev_cancel = ev;
+        ev_cancel.is_cancelled = true;
+        let s3 = db
+            .upsert_synced_events(&cal.id, &[ev_cancel])
+            .expect("cancel synced");
+        assert_eq!(s3.cancelled, 1);
+
+        let remaining = db.list_all_calendar_schedules_active().expect("remaining");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].0.id, "local-1");
     }
 }
