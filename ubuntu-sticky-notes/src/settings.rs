@@ -650,11 +650,7 @@ fn build_control_row(label_text: &str, control: &impl IsA<gtk4::Widget>) -> gtk4
     row
 }
 
-fn build_secret_service_banner() -> (
-    gtk4::Box,
-    Rc<dyn Fn(SecretServiceStatus)>,
-    gtk4::Button,
-) {
+fn build_secret_service_banner() -> (gtk4::Box, Rc<dyn Fn(SecretServiceStatus)>, gtk4::Button) {
     let banner = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(6)

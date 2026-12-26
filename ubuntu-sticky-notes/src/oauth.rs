@@ -449,13 +449,8 @@ pub fn run_oauth_flow(
         return OAuthFlowOutcome::Cancelled;
     }
 
-    let token_res = exchange_code_for_credential(
-        provider,
-        &config,
-        &redirect_uri,
-        &code,
-        &code_verifier,
-    );
+    let token_res =
+        exchange_code_for_credential(provider, &config, &redirect_uri, &code, &code_verifier);
     finalize_oauth_with_store(&store, provider, token_res)
 }
 
@@ -1037,7 +1032,10 @@ impl DBusSecretBackend {
 
             let props = glib::VariantDict::new(None);
             props.insert_value("org.freedesktop.Secret.Item.Label", &label.to_variant());
-            props.insert_value("org.freedesktop.Secret.Item.Attributes", &attrs.to_variant());
+            props.insert_value(
+                "org.freedesktop.Secret.Item.Attributes",
+                &attrs.to_variant(),
+            );
 
             let empty_params: Vec<u8> = Vec::new();
             let secret_bytes: Vec<u8> = payload.into_bytes();
@@ -1688,8 +1686,7 @@ mod tests {
             refresh_token: "rt-12345".to_string(),
             account: Some("alice@example.com".to_string()),
         };
-        let outcome =
-            finalize_oauth_with_store(&store, CalendarProvider::Google, Ok(cred.clone()));
+        let outcome = finalize_oauth_with_store(&store, CalendarProvider::Google, Ok(cred.clone()));
         assert_eq!(
             outcome,
             OAuthFlowOutcome::Connected {
