@@ -104,9 +104,10 @@ pub fn is_autostart_enabled() -> bool {
     let hidden = contents
         .lines()
         .any(|line| line.trim().eq_ignore_ascii_case("Hidden=true"));
-    let explicitly_disabled = contents
-        .lines()
-        .any(|line| line.trim().eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false"));
+    let explicitly_disabled = contents.lines().any(|line| {
+        line.trim()
+            .eq_ignore_ascii_case("X-GNOME-Autostart-enabled=false")
+    });
     !hidden && !explicitly_disabled
 }
 

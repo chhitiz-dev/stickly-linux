@@ -174,13 +174,10 @@ impl RichEditorState {
         };
         let other_tag = table.lookup(other.gtk_tag_name());
 
-        let (mut start, mut end) = self
-            .buffer
-            .selection_bounds()
-            .unwrap_or_else(|| {
-                let iter = self.buffer.iter_at_offset(self.buffer.cursor_position());
-                (iter, iter)
-            });
+        let (mut start, mut end) = self.buffer.selection_bounds().unwrap_or_else(|| {
+            let iter = self.buffer.iter_at_offset(self.buffer.cursor_position());
+            (iter, iter)
+        });
         start.set_line_offset(0);
         if !end.ends_line() {
             end.forward_to_line_end();
@@ -958,17 +955,13 @@ impl NoteWindow {
                 .modal(true)
                 .build();
             let mgr_weak = Weak::clone(&self.manager);
-            dialog.choose(
-                Some(&self.window),
-                None::<&gio::Cancellable>,
-                move |res| {
-                    if matches!(res, Ok(1)) {
-                        if let Some(mgr) = mgr_weak.upgrade() {
-                            mgr.convert_note_type(&note_id, target);
-                        }
+            dialog.choose(Some(&self.window), None::<&gio::Cancellable>, move |res| {
+                if matches!(res, Ok(1)) {
+                    if let Some(mgr) = mgr_weak.upgrade() {
+                        mgr.convert_note_type(&note_id, target);
                     }
-                },
-            );
+                }
+            });
         } else if let Some(mgr) = self.manager.upgrade() {
             mgr.convert_note_type(&note_id, target);
         }
@@ -1256,9 +1249,11 @@ impl NoteWindow {
             if n_press != 1 {
                 return;
             }
-            let (bx, by) =
-                st.text_view
-                    .window_to_buffer_coords(gtk4::TextWindowType::Text, x as i32, y as i32);
+            let (bx, by) = st.text_view.window_to_buffer_coords(
+                gtk4::TextWindowType::Text,
+                x as i32,
+                y as i32,
+            );
             let Some(iter) = st.text_view.iter_at_location(bx, by) else {
                 return;
             };
@@ -1594,9 +1589,9 @@ impl NoteWindow {
                     st.buffer.insert(&mut start_iter, &label_text);
                     st.applying_auto_format.set(false);
                     let new_start = st.buffer.iter_at_offset(insert_off);
-                    let new_end =
-                        st.buffer
-                            .iter_at_offset(insert_off + label_text.chars().count() as i32);
+                    let new_end = st
+                        .buffer
+                        .iter_at_offset(insert_off + label_text.chars().count() as i32);
                     st.buffer.apply_tag(&new_tag, &new_start, &new_end);
                 } else {
                     st.buffer.apply_tag(&new_tag, &start_iter, &end_iter);

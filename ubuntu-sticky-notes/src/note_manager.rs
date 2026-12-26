@@ -246,7 +246,9 @@ impl NoteManager {
 
         let (mut note, existing_items) = old_win.snapshot_note();
         if note.note_type == target {
-            self.open_windows.borrow_mut().insert(note_id.to_string(), old_win);
+            self.open_windows
+                .borrow_mut()
+                .insert(note_id.to_string(), old_win);
             return;
         }
 
@@ -278,9 +280,8 @@ impl NoteManager {
                 .collect(),
             (NoteType::List | NoteType::Checklist, NoteType::Text) => {
                 let mut items = existing_items.unwrap_or_default();
-                items.sort_by_key(|i| {
-                    (i.is_checked, i.position, i.original_position, i.created_at)
-                });
+                items
+                    .sort_by_key(|i| (i.is_checked, i.position, i.original_position, i.created_at));
                 let lines: Vec<String> = items
                     .into_iter()
                     .map(|item| {
