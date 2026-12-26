@@ -328,7 +328,7 @@ pub fn show_settings_window(
     root.append(&btn_row);
 
     let log_hint = gtk4::Label::builder()
-        .label(&format!("Startup log: {}", startup_log_path().display()))
+        .label(format!("Startup log: {}", startup_log_path().display()))
         .xalign(0.0)
         .wrap(true)
         .selectable(true)
