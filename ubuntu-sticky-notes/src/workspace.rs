@@ -920,14 +920,7 @@ impl WorkspaceWindow {
         source_provider: Option<&str>,
     ) -> gtk4::Box {
         let time_str = format_schedule_when(display_date, sched, date_fmt, time_fmt);
-        self.build_schedule_row_inner(
-            display_date,
-            sched,
-            rems,
-            &time_str,
-            badge,
-            source_provider,
-        )
+        self.build_schedule_row_inner(display_date, sched, rems, &time_str, badge, source_provider)
     }
 
     fn build_schedule_row_inner(

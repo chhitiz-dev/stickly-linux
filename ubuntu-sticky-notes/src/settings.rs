@@ -795,22 +795,14 @@ fn build_integration_card(
         let mgr_weak = Rc::downgrade(manager);
         let desc = note_text.to_string();
         Rc::new(move |status: AuthStatus| {
-            let (
-                Some(s_lbl),
-                Some(m_lbl),
-                Some(s_btn),
-                Some(sy_lbl),
-                Some(p_btn),
-                Some(d_btn),
-            ) = (
+            let (Some(s_lbl), Some(m_lbl), Some(s_btn), Some(sy_lbl), Some(p_btn), Some(d_btn)) = (
                 s_weak.upgrade(),
                 m_weak.upgrade(),
                 sb_weak.upgrade(),
                 sl_weak.upgrade(),
                 p_weak.upgrade(),
                 d_weak.upgrade(),
-            )
-            else {
+            ) else {
                 return;
             };
             s_lbl.remove_css_class("oauth-status-connected");
@@ -880,7 +872,11 @@ fn build_integration_card(
                     let show_sync = provider == CalendarProvider::Google;
                     s_btn.set_visible(show_sync);
                     s_btn.set_sensitive(show_sync && !syncing_now);
-                    s_btn.set_label(if syncing_now { "Syncing..." } else { "Sync Now" });
+                    s_btn.set_label(if syncing_now {
+                        "Syncing..."
+                    } else {
+                        "Sync Now"
+                    });
                     p_btn.set_label("Reconnect");
                     p_btn.set_sensitive(true);
                     p_btn.set_tooltip_text(Some("Re-authenticate in your default browser"));

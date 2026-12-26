@@ -220,8 +220,8 @@ impl NoteManager {
                 Ok(events) => {
                     let total = events.len();
                     let Some(note_id) = mgr.ensure_default_calendar_note_id() else {
-                        let msg = "Could not create local Calendar Note for synced events."
-                            .to_string();
+                        let msg =
+                            "Could not create local Calendar Note for synced events.".to_string();
                         mgr.last_sync_info.borrow_mut()[provider.index()] = Some(msg.clone());
                         on_done(Err(msg));
                         return;

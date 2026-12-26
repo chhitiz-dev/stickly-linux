@@ -1870,7 +1870,9 @@ mod tests {
         assert_eq!(s2.added, 0);
         assert_eq!(s2.updated, 1);
 
-        let active = db.list_all_calendar_schedules_active().expect("list active");
+        let active = db
+            .list_all_calendar_schedules_active()
+            .expect("list active");
         assert_eq!(active.len(), 2);
         assert!(active.iter().any(|(s, _)| s.title == "Local Dentist"));
         let synced = active
@@ -1881,7 +1883,10 @@ mod tests {
         assert_eq!(synced.1[0].reminder_offset_min, 10);
 
         let providers = db.list_synced_provider_map().expect("provider map");
-        assert_eq!(providers.get(&synced.0.id).map(String::as_str), Some("google"));
+        assert_eq!(
+            providers.get(&synced.0.id).map(String::as_str),
+            Some("google")
+        );
         assert!(!providers.contains_key("local-1"));
 
         let mut ev_cancel = ev;

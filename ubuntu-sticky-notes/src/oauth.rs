@@ -1413,11 +1413,9 @@ pub fn fetch_google_calendar_events(
     config: &ProviderOAuthConfig,
 ) -> Result<Vec<SyncedExternalEvent>, String> {
     let store = SystemCredentialStore;
-    let cred = store
-        .lookup(CalendarProvider::Google)?
-        .ok_or_else(|| {
-            "Google Calendar is not connected. Click Connect Google first.".to_string()
-        })?;
+    let cred = store.lookup(CalendarProvider::Google)?.ok_or_else(|| {
+        "Google Calendar is not connected. Click Connect Google first.".to_string()
+    })?;
     let access_token = refresh_google_access_token(config, &cred.refresh_token)?;
 
     let now_utc = glib::DateTime::now_utc()
@@ -1632,7 +1630,11 @@ fn curl_https_get_bearer(url: &str, access_token: &str) -> Result<(u16, Vec<u8>)
 fn parse_rfc3339_to_local(raw: &str) -> Option<(CivilDate, CivilTime)> {
     let dt = glib::DateTime::from_iso8601(raw.trim(), None).ok()?;
     let local = dt.to_local().ok()?;
-    let date = CivilDate::new(local.year(), local.month() as u8, local.day_of_month() as u8)?;
+    let date = CivilDate::new(
+        local.year(),
+        local.month() as u8,
+        local.day_of_month() as u8,
+    )?;
     let time = CivilTime::new(local.hour() as u8, local.minute() as u8)?;
     Some((date, time))
 }
@@ -1649,7 +1651,10 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
 }
 
 fn parse_google_event(ev: GoogleEvent, default_tz: &str) -> Option<SyncedExternalEvent> {
-    let external_event_id = ev.id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?;
+    let external_event_id = ev
+        .id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())?;
     let is_cancelled = ev.status.as_deref() == Some("cancelled");
 
     let (start_datetime, end_datetime, is_all_day, tz) = if let Some(start) = ev.start {
@@ -1665,7 +1670,13 @@ fn parse_google_event(ev: GoogleEvent, default_tz: &str) -> Option<SyncedExterna
                 .end
                 .and_then(|e| e.date)
                 .and_then(|e_raw| CivilDate::parse(&e_raw))
-                .map(|ed| if ed > start_date { ed.add_days(-1) } else { start_date })
+                .map(|ed| {
+                    if ed > start_date {
+                        ed.add_days(-1)
+                    } else {
+                        start_date
+                    }
+                })
                 .unwrap_or(start_date);
             (
                 format_datetime(start_date, None),
@@ -1708,10 +1719,18 @@ fn parse_google_event(ev: GoogleEvent, default_tz: &str) -> Option<SyncedExterna
         .unwrap_or_else(|| "(No title)".to_string());
 
     let mut desc_parts: Vec<String> = Vec::new();
-    if let Some(d) = ev.description.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    if let Some(d) = ev
+        .description
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
         desc_parts.push(d);
     }
-    if let Some(loc) = ev.location.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    if let Some(loc) = ev
+        .location
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
         desc_parts.push(format!("Location: {loc}"));
     }
     if let Some(link) = ev
@@ -2282,7 +2301,9 @@ mod tests {
         assert_eq!(parsed.reminder_minutes, Some(10));
         assert!(parsed.description.contains("Weekly standup"));
         assert!(parsed.description.contains("Location: Room B"));
-        assert!(parsed.description.contains("Meeting link: https://meet.google.com/abc-defg-hij"));
+        assert!(parsed
+            .description
+            .contains("Meeting link: https://meet.google.com/abc-defg-hij"));
 
         let unsafe_raw = r#"{
             "id": "evt-unsafe",
