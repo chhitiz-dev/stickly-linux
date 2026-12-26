@@ -260,26 +260,26 @@ impl Database {
                 is_archived     = excluded.is_archived,
                 updated_at      = excluded.updated_at
             ",
-            params![
-                note.id,
-                note.title,
-                note.content,
-                formatting_json,
-                note.note_type.as_str(),
-                note.color.as_str(),
-                note.pos_x,
-                note.pos_y,
-                note.width,
-                note.height,
-                i32::from(note.is_open),
-                i32::from(note.is_minimized),
-                i32::from(note.is_pinned),
-                i32::from(note.always_on_top),
-                i32::from(note.is_archived),
-                note.created_at,
-                note.updated_at,
-            ],
         )?;
+        stmt.execute(params![
+            note.id,
+            note.title,
+            note.content,
+            formatting_json,
+            note.note_type.as_str(),
+            note.color.as_str(),
+            note.pos_x,
+            note.pos_y,
+            note.width,
+            note.height,
+            i32::from(note.is_open),
+            i32::from(note.is_minimized),
+            i32::from(note.is_pinned),
+            i32::from(note.always_on_top),
+            i32::from(note.is_archived),
+            note.created_at,
+            note.updated_at,
+        ])?;
         Ok(())
     }
 
