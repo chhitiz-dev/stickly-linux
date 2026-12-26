@@ -157,10 +157,6 @@ impl NoteWindow {
         &self.window
     }
 
-    pub fn present_and_restore(self: &Rc<Self>) {
-        self.present_and_restore_with_options(false);
-    }
-
     pub fn present_and_restore_with_options(self: &Rc<Self>, force_minimized: bool) {
         let (pos_x, pos_y, is_minimized, always_on_top) = {
             let n = self.note.borrow();
@@ -744,10 +740,11 @@ impl NoteWindow {
             };
             let mut iter = buffer.start_iter();
             loop {
-                if !iter.starts_tag(Some(&tag)) && !iter.has_tag(&tag) {
-                    if !iter.forward_to_tag_toggle(Some(&tag)) {
-                        break;
-                    }
+                if !iter.starts_tag(Some(&tag))
+                    && !iter.has_tag(&tag)
+                    && !iter.forward_to_tag_toggle(Some(&tag))
+                {
+                    break;
                 }
                 let start_offset = iter.offset();
                 if !iter.forward_to_tag_toggle(Some(&tag)) {

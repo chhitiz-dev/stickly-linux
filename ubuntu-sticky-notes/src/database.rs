@@ -73,6 +73,7 @@ impl Database {
         Self::initialize(conn)
     }
 
+    #[cfg(test)]
     pub fn open_in_memory() -> Result<Self, DbError> {
         let conn = Connection::open_in_memory()?;
         Self::initialize(conn)
@@ -408,6 +409,7 @@ impl Database {
     }
 
     /// Atomically replaces all checklist items for a note and updates its modification timestamp.
+    #[cfg(test)]
     pub fn save_checklist_items(
         &mut self,
         note_id: &str,
@@ -582,8 +584,7 @@ impl Database {
                 .collect());
         }
 
-        let placeholders = std::iter::repeat("?")
-            .take(checklist_ids.len())
+        let placeholders = std::iter::repeat_n("?", checklist_ids.len())
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
