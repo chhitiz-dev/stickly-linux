@@ -1684,7 +1684,8 @@ fn parse_google_event(ev: GoogleEvent, default_tz: &str) -> Option<SyncedExterna
                 true,
                 tz,
             )
-        } else if let Some(s_dt_raw) = start.date_time.as_deref() {
+        } else {
+            let s_dt_raw = start.date_time.as_deref()?;
             let (sd, st) = parse_rfc3339_to_local(s_dt_raw)?;
             let (ed, et) = ev
                 .end
@@ -1698,8 +1699,6 @@ fn parse_google_event(ev: GoogleEvent, default_tz: &str) -> Option<SyncedExterna
                 false,
                 tz,
             )
-        } else {
-            return None;
         }
     } else if is_cancelled {
         (
