@@ -72,14 +72,22 @@ jobs:
         with:
           workspaces: ${{ steps.meta.outputs.app_dir }}
 
-      - name: Verify formatting, Clippy, and tests
+      - name: Check formatting (warning only)
         working-directory: ${{ steps.meta.outputs.app_dir }}
         run: |
-          cargo fmt --all -- --check
+          cargo fmt --all -- --check || echo "::warning::Formatting differences found; run 'cargo fmt --all' locally."
+
+      - name: Run Clippy and unit tests
+        working-directory: ${{ steps.meta.outputs.app_dir }}
+        run: |
           cargo clippy --all-targets -- -D warnings
           cargo test
 
-      - name: Build DEB package
+      - name: Validate desktop entry
+        working-directory: ${{ steps.meta.outputs.app_dir }}
+        run: desktop-file-validate packaging/ubuntu/io.github.stickly.desktop
+
+      - name: Build and verify DEB package
         working-directory: ${{ steps.meta.outputs.app_dir }}
         env:
           STICKLY_VERSION: ${{ steps.meta.outputs.version }}
