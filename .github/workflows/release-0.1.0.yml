@@ -49,6 +49,7 @@ jobs:
             build-essential \
             pkg-config \
             libgtk-4-dev \
+            libdbus-1-dev \
             dpkg-dev \
             desktop-file-utils \
             curl \

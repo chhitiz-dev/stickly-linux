@@ -502,7 +502,10 @@ mod tests {
             vec!["Second"]
         );
         assert_eq!(
-            completed.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+            completed
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<Vec<_>>(),
             vec!["First", "Third"]
         );
 
