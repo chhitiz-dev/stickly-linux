@@ -6,6 +6,7 @@ mod database;
 mod models;
 mod note_manager;
 mod note_window;
+mod oauth;
 mod settings;
 mod tray;
 mod workspace;

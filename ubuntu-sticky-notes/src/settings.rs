@@ -1,5 +1,6 @@
 use crate::models::{now_unix_secs, AppSettings, DateFormat, NoteColor, ThemeMode, TimeFormat};
 use crate::note_manager::NoteManager;
+use crate::oauth::{self, AuthStatus, CalendarProvider};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -288,21 +289,21 @@ pub fn build_settings_panel(
 
     root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-    // 2. External Calendar Integrations (optional, Phase 4)
+    // 2. External Calendar Integrations (independent, local-first)
     root.append(&section_heading("Google Calendar (Optional)"));
     root.append(&build_integration_card(
-        "Google Calendar",
-        "Not connected • Local SQLite remains primary storage.",
-        "Connect Google",
-        "Two-way Google Calendar API + OAuth 2.0 sync (requires OAuth client setup).",
+        CalendarProvider::Google,
+        "Two-way Google Calendar API + OAuth 2.0 PKCE.",
+        parent_window,
+        manager,
     ));
 
     root.append(&section_heading("Outlook Calendar (Optional)"));
     root.append(&build_integration_card(
-        "Microsoft Outlook Calendar",
-        "Not connected • Local SQLite remains primary storage.",
-        "Connect Outlook",
-        "Two-way Microsoft Graph API + OAuth 2.0 sync (requires Azure app registration).",
+        CalendarProvider::Outlook,
+        "Two-way Microsoft Graph API + OAuth 2.0 PKCE.",
+        parent_window,
+        manager,
     ));
 
     root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
@@ -635,10 +636,10 @@ fn build_control_row(label_text: &str, control: &impl IsA<gtk4::Widget>) -> gtk4
 }
 
 fn build_integration_card(
-    _provider: &str,
-    status_text: &str,
-    button_label: &str,
+    provider: CalendarProvider,
     note_text: &str,
+    parent_window: &gtk4::Window,
+    manager: &Rc<NoteManager>,
 ) -> gtk4::Box {
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -648,31 +649,179 @@ fn build_integration_card(
 
     let top = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .spacing(10)
+        .spacing(8)
         .build();
-    let status = gtk4::Label::builder()
-        .label(status_text)
+    let status_lbl = gtk4::Label::builder()
         .xalign(0.0)
         .hexpand(true)
         .wrap(true)
         .build();
-    let connect_btn = gtk4::Button::builder()
-        .label(button_label)
-        .sensitive(false)
-        .tooltip_text("OAuth 2.0 calendar sync will be enabled in Phase 4")
-        .build();
-    top.append(&status);
-    top.append(&connect_btn);
+    status_lbl.add_css_class("oauth-status-label");
 
-    let meta = gtk4::Label::builder()
-        .label(format!("{note_text} Last sync: Never  •  Errors: None"))
-        .xalign(0.0)
-        .wrap(true)
+    let primary_btn = gtk4::Button::builder()
+        .label(provider.connect_button_label())
+        .sensitive(true)
         .build();
-    meta.add_css_class("settings-hint");
+    let disconnect_btn = gtk4::Button::builder()
+        .label("Disconnect")
+        .visible(false)
+        .build();
+    disconnect_btn.add_css_class("destructive-action");
+
+    top.append(&status_lbl);
+    top.append(&primary_btn);
+    top.append(&disconnect_btn);
+
+    let meta_lbl = gtk4::Label::builder().xalign(0.0).wrap(true).build();
+    meta_lbl.add_css_class("settings-hint");
 
     card.append(&top);
-    card.append(&meta);
+    card.append(&meta_lbl);
+
+    let apply_ui: Rc<dyn Fn(AuthStatus)> = {
+        let s_weak = status_lbl.downgrade();
+        let m_weak = meta_lbl.downgrade();
+        let p_weak = primary_btn.downgrade();
+        let d_weak = disconnect_btn.downgrade();
+        let desc = note_text.to_string();
+        Rc::new(move |status: AuthStatus| {
+            let (Some(s_lbl), Some(m_lbl), Some(p_btn), Some(d_btn)) = (
+                s_weak.upgrade(),
+                m_weak.upgrade(),
+                p_weak.upgrade(),
+                d_weak.upgrade(),
+            ) else {
+                return;
+            };
+            s_lbl.remove_css_class("oauth-status-connected");
+            s_lbl.remove_css_class("oauth-status-syncing");
+            s_lbl.remove_css_class("oauth-status-failed");
+
+            let configured = oauth::load_provider_config(provider).is_some();
+            let cfg_hint = if configured {
+                "OAuth config: Ready"
+            } else {
+                "OAuth config: Not configured (click button for setup steps)"
+            };
+            m_lbl.set_text(&format!("{desc} {cfg_hint}"));
+
+            match &status {
+                AuthStatus::NotConnected => {
+                    s_lbl.set_text(&format!(
+                        "{} • Local SQLite remains primary storage.",
+                        status.label()
+                    ));
+                    p_btn.set_label(provider.connect_button_label());
+                    p_btn.set_sensitive(true);
+                    p_btn.set_tooltip_text(Some(if configured {
+                        "Sign in using your default browser"
+                    } else {
+                        "Click to view OAuth configuration instructions"
+                    }));
+                    d_btn.set_visible(false);
+                }
+                AuthStatus::Syncing => {
+                    s_lbl.add_css_class("oauth-status-syncing");
+                    s_lbl.set_text(&format!(
+                        "{} • Waiting for browser authentication...",
+                        status.label()
+                    ));
+                    p_btn.set_label("Cancel");
+                    p_btn.set_sensitive(true);
+                    p_btn.set_tooltip_text(Some("Cancel pending authentication"));
+                    d_btn.set_visible(false);
+                }
+                AuthStatus::Connected => {
+                    s_lbl.add_css_class("oauth-status-connected");
+                    s_lbl.set_text(&format!(
+                        "{} • Token stored securely in Linux Secret Service.",
+                        status.label()
+                    ));
+                    p_btn.set_label("Reconnect");
+                    p_btn.set_sensitive(true);
+                    p_btn.set_tooltip_text(Some("Re-authenticate in your default browser"));
+                    d_btn.set_visible(true);
+                }
+                AuthStatus::Failed(reason) => {
+                    s_lbl.add_css_class("oauth-status-failed");
+                    s_lbl.set_text(&format!("{} • {reason}", status.label()));
+                    p_btn.set_label("Reconnect");
+                    p_btn.set_sensitive(true);
+                    p_btn.set_tooltip_text(Some("Retry OAuth authentication"));
+                    d_btn.set_visible(true);
+                }
+            }
+        })
+    };
+
+    apply_ui(manager.oauth_status(provider));
+
+    // Check Secret Service asynchronously so existing connections persist across restarts
+    let apply_probe = Rc::downgrade(&apply_ui);
+    manager.probe_oauth_connection(provider, move |next| {
+        if let Some(f) = apply_probe.upgrade() {
+            f(next);
+        }
+    });
+
+    // Primary action: Connect / Reconnect / Cancel
+    let mgr_weak = Rc::downgrade(manager);
+    let win_ref = parent_window.clone();
+    let apply_click = Rc::clone(&apply_ui);
+    primary_btn.connect_clicked(move |_| {
+        let Some(mgr) = mgr_weak.upgrade() else {
+            return;
+        };
+        if matches!(mgr.oauth_status(provider), AuthStatus::Syncing) {
+            mgr.cancel_oauth_flow(provider);
+            apply_click(AuthStatus::NotConnected);
+            return;
+        }
+        let Some(config) = oauth::load_provider_config(provider) else {
+            let (title, detail) = oauth::missing_config_dialog_text(provider);
+            show_info_dialog(&win_ref, title, &detail);
+            return;
+        };
+        let apply_cb = Rc::downgrade(&apply_click);
+        mgr.start_oauth_flow(provider, config, move |next| {
+            if let Some(f) = apply_cb.upgrade() {
+                f(next);
+            }
+        });
+    });
+
+    // Disconnect action with confirmation
+    let mgr_weak = Rc::downgrade(manager);
+    let win_ref = parent_window.clone();
+    let apply_disc = Rc::clone(&apply_ui);
+    disconnect_btn.connect_clicked(move |_| {
+        let dialog = gtk4::AlertDialog::builder()
+            .message(format!("Disconnect {}?", provider.display_name()))
+            .detail(
+                "Removes the stored refresh token from Linux Secret Service. \
+                 Your local SQLite notes and schedules will not be deleted.",
+            )
+            .buttons(["Cancel", "Disconnect"])
+            .cancel_button(0)
+            .default_button(0)
+            .modal(true)
+            .build();
+        let mgr_inner = mgr_weak.clone();
+        let parent_inner = win_ref.clone();
+        let apply_inner = Rc::clone(&apply_disc);
+        dialog.choose(Some(&win_ref), None::<&gio::Cancellable>, move |res| {
+            if !matches!(res, Ok(1)) {
+                return;
+            }
+            if let Some(mgr) = mgr_inner.upgrade() {
+                match mgr.disconnect_oauth(provider) {
+                    Ok(()) => apply_inner(AuthStatus::NotConnected),
+                    Err(err) => show_info_dialog(&parent_inner, "Disconnect failed", &err),
+                }
+            }
+        });
+    });
+
     card
 }
 

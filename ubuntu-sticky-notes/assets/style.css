@@ -612,3 +612,19 @@ window.sticky-window {
     border-radius: 9px;
     padding: 10px 12px;
 }
+
+.oauth-status-label {
+    font-weight: 600;
+}
+
+.oauth-status-connected {
+    color: #26A269;
+}
+
+.oauth-status-syncing {
+    color: #C88800;
+}
+
+.oauth-status-failed {
+    color: #C01C28;
+}

@@ -4,6 +4,7 @@ use crate::models::{
     NoteType, NoteWithItems,
 };
 use crate::note_window::NoteWindow;
+use crate::oauth::{self, AuthStatus, CalendarProvider, OAuthFlowOutcome, ProviderOAuthConfig};
 use crate::settings;
 use crate::workspace::WorkspaceWindow;
 use gtk4::gio;
@@ -13,6 +14,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
 use std::time::Duration;
 
 const AUTOSAVE_DEBOUNCE_MS: u64 = 450;
@@ -25,6 +29,9 @@ pub struct NoteManager {
     pending_timers: RefCell<HashMap<String, glib::SourceId>>,
     dirty_ids: RefCell<HashSet<String>>,
     workspace_ui: RefCell<Option<Rc<WorkspaceWindow>>>,
+    oauth_statuses: RefCell<[AuthStatus; 2]>,
+    oauth_cancels: RefCell<[Option<Arc<AtomicBool>>; 2]>,
+    oauth_gens: RefCell<[u64; 2]>,
     tray_hold_guard: RefCell<Option<gio::ApplicationHoldGuard>>,
     shutting_down: Cell<bool>,
 }
@@ -40,9 +47,112 @@ impl NoteManager {
             pending_timers: RefCell::new(HashMap::new()),
             dirty_ids: RefCell::new(HashSet::new()),
             workspace_ui: RefCell::new(None),
+            oauth_statuses: RefCell::new([AuthStatus::NotConnected, AuthStatus::NotConnected]),
+            oauth_cancels: RefCell::new([None, None]),
+            oauth_gens: RefCell::new([0, 0]),
             tray_hold_guard: RefCell::new(None),
             shutting_down: Cell::new(false),
         })
+    }
+
+    pub fn oauth_status(&self, provider: CalendarProvider) -> AuthStatus {
+        self.oauth_statuses.borrow()[provider.index()].clone()
+    }
+
+    pub fn set_oauth_status(&self, provider: CalendarProvider, status: AuthStatus) {
+        self.oauth_statuses.borrow_mut()[provider.index()] = status;
+    }
+
+    pub fn probe_oauth_connection<F: Fn(AuthStatus) + 'static>(
+        self: &Rc<Self>,
+        provider: CalendarProvider,
+        on_update: F,
+    ) {
+        if !matches!(self.oauth_status(provider), AuthStatus::NotConnected) {
+            return;
+        }
+        let (tx, rx) = async_channel::bounded::<bool>(1);
+        thread::spawn(move || {
+            let found = oauth::has_stored_refresh_token(provider);
+            let _ = tx.send_blocking(found);
+        });
+        let mgr_weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(found) = rx.recv().await else {
+                return;
+            };
+            if let Some(mgr) = mgr_weak.upgrade() {
+                if found && matches!(mgr.oauth_status(provider), AuthStatus::NotConnected) {
+                    mgr.set_oauth_status(provider, AuthStatus::Connected);
+                    on_update(AuthStatus::Connected);
+                }
+            }
+        });
+    }
+
+    pub fn start_oauth_flow<F: Fn(AuthStatus) + 'static>(
+        self: &Rc<Self>,
+        provider: CalendarProvider,
+        config: ProviderOAuthConfig,
+        on_update: F,
+    ) {
+        self.cancel_oauth_flow(provider);
+        let flow_id = {
+            let mut gens = self.oauth_gens.borrow_mut();
+            gens[provider.index()] = gens[provider.index()].wrapping_add(1);
+            gens[provider.index()]
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.oauth_cancels.borrow_mut()[provider.index()] = Some(Arc::clone(&cancel));
+        self.set_oauth_status(provider, AuthStatus::Syncing);
+        on_update(AuthStatus::Syncing);
+
+        let (tx, rx) = async_channel::bounded::<OAuthFlowOutcome>(1);
+        thread::spawn(move || {
+            let outcome = oauth::run_oauth_flow(provider, config, cancel);
+            let _ = tx.send_blocking(outcome);
+        });
+
+        let mgr_weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(outcome) = rx.recv().await else {
+                return;
+            };
+            let Some(mgr) = mgr_weak.upgrade() else {
+                return;
+            };
+            if mgr.oauth_gens.borrow()[provider.index()] != flow_id {
+                return;
+            }
+            mgr.oauth_cancels.borrow_mut()[provider.index()] = None;
+            let next = match outcome {
+                OAuthFlowOutcome::Connected => AuthStatus::Connected,
+                OAuthFlowOutcome::Cancelled => AuthStatus::NotConnected,
+                OAuthFlowOutcome::Failed(msg) => AuthStatus::Failed(msg),
+            };
+            mgr.set_oauth_status(provider, next.clone());
+            on_update(next);
+        });
+    }
+
+    pub fn cancel_oauth_flow(&self, provider: CalendarProvider) {
+        {
+            let mut gens = self.oauth_gens.borrow_mut();
+            gens[provider.index()] = gens[provider.index()].wrapping_add(1);
+        }
+        if let Some(flag) = self.oauth_cancels.borrow_mut()[provider.index()].take() {
+            flag.store(true, Ordering::Relaxed);
+        }
+        if matches!(self.oauth_status(provider), AuthStatus::Syncing) {
+            self.set_oauth_status(provider, AuthStatus::NotConnected);
+        }
+    }
+
+    pub fn disconnect_oauth(self: &Rc<Self>, provider: CalendarProvider) -> Result<(), String> {
+        self.cancel_oauth_flow(provider);
+        oauth::clear_refresh_token(provider)?;
+        self.set_oauth_status(provider, AuthStatus::NotConnected);
+        Ok(())
     }
 
     pub fn app(&self) -> &gtk4::Application {
@@ -537,6 +647,8 @@ impl NoteManager {
     /// Keeps `is_open = true` for currently open windows so they restore on next launch.
     pub fn flush_all_on_shutdown(&self) {
         self.shutting_down.set(true);
+        self.cancel_oauth_flow(CalendarProvider::Google);
+        self.cancel_oauth_flow(CalendarProvider::Outlook);
 
         let timers: Vec<glib::SourceId> = self
             .pending_timers
