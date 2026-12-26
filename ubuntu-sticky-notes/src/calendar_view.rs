@@ -1131,10 +1131,11 @@ pub fn show_schedule_form_dialog(
     });
 
     let dlg_save = dialog.clone();
+    let title_save = title_entry.clone();
     let nid_save = note_id.to_string();
     let tz_save = init_tz;
     save_btn.connect_clicked(move |_| {
-        let title = title_entry.text().trim().to_string();
+        let title = title_save.text().trim().to_string();
         let Some(sd) = CivilDate::parse(&start_date_entry.text()) else {
             error_label.set_text("Start date must be in YYYY-MM-DD format.");
             error_label.set_visible(true);

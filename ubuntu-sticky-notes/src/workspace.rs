@@ -804,7 +804,7 @@ impl WorkspaceWindow {
 
                 if !all_day.is_empty() {
                     self.cal_list_box.append(&group_heading("ALL DAY"));
-                    for occ in all_day {
+                    for occ in &all_day {
                         let row =
                             self.build_occurrence_row(occ, st.time_format, now_date, now_time);
                         self.cal_list_box.append(&row);
