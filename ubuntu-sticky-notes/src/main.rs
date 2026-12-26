@@ -1,4 +1,6 @@
 mod app;
+mod calendar_logic;
+mod calendar_view;
 mod checklist;
 mod database;
 mod models;
@@ -6,6 +8,7 @@ mod note_manager;
 mod note_window;
 mod settings;
 mod tray;
+mod workspace;
 mod x11_window;
 
 use app::SticklyApp;

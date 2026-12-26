@@ -7,6 +7,7 @@ pub enum TrayAction {
     NewTextNote,
     NewListNote,
     NewChecklistNote,
+    NewCalendarNote,
     ShowAllNotes,
     HideAllNotes,
     OpenManager,
@@ -63,6 +64,14 @@ impl Tray for SticklyTray {
                 label: "New Checklist Note".into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.try_send(TrayAction::NewChecklistNote);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "New Calendar Note".into(),
+                activate: Box::new(|this: &mut Self| {
+                    let _ = this.tx.try_send(TrayAction::NewCalendarNote);
                 }),
                 ..Default::default()
             }

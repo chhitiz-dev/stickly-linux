@@ -1,3 +1,4 @@
+use crate::calendar_view::CalendarView;
 use crate::checklist::{ChecklistView, ItemsMode};
 use crate::models::{
     now_unix_secs, ChecklistItem, FormatTag, ListStyle, Note, NoteColor, NoteType, TextSpan,
@@ -238,6 +239,7 @@ pub struct NoteWindow {
     note: RefCell<Note>,
     editor: Option<Rc<RichEditorState>>,
     checklist: Option<Rc<ChecklistView>>,
+    calendar: Option<Rc<CalendarView>>,
     pin_indicator: gtk4::Image,
     color_checkmarks: RefCell<Vec<(NoteColor, gtk4::Image)>>,
     popover_populated: Cell<bool>,
@@ -310,6 +312,11 @@ impl NoteWindow {
         menu_btn.add_css_class("sticky-icon-btn");
 
         header_box.append(&pin_indicator);
+        if initial_note.note_type == NoteType::Calendar {
+            let cal_icon = gtk4::Image::from_icon_name("x-office-calendar-symbolic");
+            cal_icon.set_opacity(0.75);
+            header_box.append(&cal_icon);
+        }
         header_box.append(&title_entry);
         header_box.append(&min_btn);
         header_box.append(&menu_btn);
@@ -331,13 +338,14 @@ impl NoteWindow {
 
         frame.append(&window_handle);
 
-        let (editor, checklist) = match initial_note.note_type {
+        let (editor, checklist, calendar) = match initial_note.note_type {
             NoteType::Text => {
                 let (editor_state, toolbar_revealer) =
                     Self::build_rich_editor(&initial_note, &window, &title_entry);
                 frame.append(&toolbar_revealer);
                 scrolled.set_child(Some(&editor_state.text_view));
-                (Some(editor_state), None)
+                frame.append(&scrolled);
+                (Some(editor_state), None, None)
             }
             NoteType::List => {
                 let mgr_weak = Weak::clone(&manager);
@@ -361,7 +369,8 @@ impl NoteWindow {
                     }),
                 );
                 scrolled.set_child(Some(view.widget()));
-                (None, Some(view))
+                frame.append(&scrolled);
+                (None, Some(view), None)
             }
             NoteType::Checklist => {
                 let mgr_weak = Weak::clone(&manager);
@@ -379,11 +388,16 @@ impl NoteWindow {
                     None::<fn(ListStyle)>,
                 );
                 scrolled.set_child(Some(view.widget()));
-                (None, Some(view))
+                frame.append(&scrolled);
+                (None, Some(view), None)
+            }
+            NoteType::Calendar => {
+                let view = CalendarView::new(note_id.clone(), &window, Weak::clone(&manager));
+                frame.append(view.widget());
+                (None, None, Some(view))
             }
         };
 
-        frame.append(&scrolled);
         window.set_child(Some(&frame));
 
         let instance = Rc::new(Self {
@@ -392,6 +406,7 @@ impl NoteWindow {
             note: RefCell::new(initial_note),
             editor,
             checklist,
+            calendar,
             pin_indicator,
             color_checkmarks: RefCell::new(Vec::new()),
             popover_populated: Cell::new(false),
@@ -413,6 +428,12 @@ impl NoteWindow {
         let mut n = self.note.borrow_mut();
         n.list_style = style;
         n.updated_at = now_unix_secs();
+    }
+
+    pub fn reload_calendar(&self) {
+        if let Some(cal) = &self.calendar {
+            cal.reload_from_db();
+        }
     }
 
     pub fn present_and_restore_with_options(self: &Rc<Self>, force_minimized: bool) {
@@ -716,6 +737,8 @@ impl NoteWindow {
             editor.text_view.grab_focus();
         } else if let Some(list) = &self.checklist {
             list.focus_primary();
+        } else if let Some(cal) = &self.calendar {
+            cal.focus_primary();
         }
     }
 
@@ -771,26 +794,27 @@ impl NoteWindow {
         pop_box.append(&swatch_row);
         pop_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-        // Note type conversion buttons
-        for target_type in [NoteType::Text, NoteType::List, NoteType::Checklist] {
-            if target_type == current_type {
-                continue;
-            }
-            let btn =
-                gtk4::Button::with_label(&format!("Convert to {}", target_type.display_name()));
-            btn.set_has_frame(false);
-            let weak_self = Rc::downgrade(self);
-            let pop = popover.clone();
-            btn.connect_clicked(move |_| {
-                pop.popdown();
-                if let Some(this) = weak_self.upgrade() {
-                    this.request_type_conversion(target_type);
+        // Note type conversion buttons (kept between Text, List, and Checklist only)
+        if current_type != NoteType::Calendar {
+            for target_type in [NoteType::Text, NoteType::List, NoteType::Checklist] {
+                if target_type == current_type {
+                    continue;
                 }
-            });
-            pop_box.append(&btn);
+                let btn =
+                    gtk4::Button::with_label(&format!("Convert to {}", target_type.display_name()));
+                btn.set_has_frame(false);
+                let weak_self = Rc::downgrade(self);
+                let pop = popover.clone();
+                btn.connect_clicked(move |_| {
+                    pop.popdown();
+                    if let Some(this) = weak_self.upgrade() {
+                        this.request_type_conversion(target_type);
+                    }
+                });
+                pop_box.append(&btn);
+            }
+            pop_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
         }
-
-        pop_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
         let pin_check = gtk4::CheckButton::with_label("Pin note");
         pin_check.set_active(is_pinned);

@@ -28,6 +28,7 @@ impl SticklyApp {
             app.set_accels_for_action("app.new-text-note", &["<Primary>n"]);
             app.set_accels_for_action("app.new-list-note", &["<Primary><Shift>l"]);
             app.set_accels_for_action("app.new-checklist-note", &["<Primary><Shift>n"]);
+            app.set_accels_for_action("app.new-calendar-note", &["<Primary><Shift>c"]);
             app.set_accels_for_action("app.show-manager", &["<Primary>m"]);
             app.set_accels_for_action("app.open-settings", &["<Primary>comma"]);
             app.set_accels_for_action("app.quit", &["<Primary>q"]);
@@ -65,7 +66,8 @@ impl SticklyApp {
             };
 
             let manager = NoteManager::new(app.clone(), db);
-            // Independent startup verification: keep XDG autostart file healthy if enabled in DB.
+            // Apply saved appearance mode and keep XDG autostart healthy if enabled in DB.
+            settings::apply_theme_preference(manager.current_settings().theme_mode);
             settings::sync_autostart_if_needed(manager.current_settings().launch_on_startup);
 
             Self::register_actions(app, &manager);
@@ -125,6 +127,7 @@ impl SticklyApp {
                     TrayAction::NewTextNote => mgr.create_note(NoteType::Text),
                     TrayAction::NewListNote => mgr.create_note(NoteType::List),
                     TrayAction::NewChecklistNote => mgr.create_note(NoteType::Checklist),
+                    TrayAction::NewCalendarNote => mgr.create_note(NoteType::Calendar),
                     TrayAction::ShowAllNotes => mgr.show_all_notes(),
                     TrayAction::HideAllNotes => mgr.hide_all_notes(),
                     TrayAction::OpenManager => mgr.show_manager_window(),
@@ -166,6 +169,15 @@ impl SticklyApp {
             }
         });
         app.add_action(&new_checklist);
+
+        let new_calendar = gio::SimpleAction::new("new-calendar-note", None);
+        let mgr_weak = Rc::downgrade(manager);
+        new_calendar.connect_activate(move |_, _| {
+            if let Some(mgr) = mgr_weak.upgrade() {
+                mgr.create_note(NoteType::Calendar);
+            }
+        });
+        app.add_action(&new_calendar);
 
         let show_manager = gio::SimpleAction::new("show-manager", None);
         let mgr_weak = Rc::downgrade(manager);

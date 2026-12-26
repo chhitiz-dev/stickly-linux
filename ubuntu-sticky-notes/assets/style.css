@@ -355,3 +355,260 @@ window.sticky-window {
     font-size: 11px;
     opacity: 0.65;
 }
+
+/* Calendar Note & Agenda View */
+.calendar-container {
+    padding: 6px 8px 8px 8px;
+}
+
+.calendar-date-heading {
+    font-size: 12px;
+    font-weight: 600;
+    color: #202020;
+    padding-left: 2px;
+}
+
+.calendar-chip-btn {
+    background: rgba(0, 0, 0, 0.06);
+    border: none;
+    box-shadow: none;
+    border-radius: 6px;
+    padding: 2px 8px;
+    min-height: 22px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #1F1F1F;
+}
+
+.calendar-chip-btn:hover {
+    background: rgba(0, 0, 0, 0.12);
+}
+
+.calendar-add-btn {
+    background: rgba(0, 0, 0, 0.12);
+    border: none;
+    box-shadow: none;
+    border-radius: 6px;
+    padding: 3px;
+    min-width: 24px;
+    min-height: 24px;
+    color: #141414;
+}
+
+.calendar-add-btn:hover {
+    background: rgba(0, 0, 0, 0.20);
+}
+
+.calendar-mode-btn {
+    background: transparent;
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    box-shadow: none;
+    border-radius: 6px;
+    padding: 2px 10px;
+    min-height: 24px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #2B2B2B;
+}
+
+.calendar-mode-btn:checked {
+    background: rgba(0, 0, 0, 0.14);
+    border-color: rgba(0, 0, 0, 0.22);
+    color: #111111;
+}
+
+.calendar-range-dropdown {
+    font-size: 11px;
+    min-height: 24px;
+}
+
+.calendar-search-entry {
+    min-height: 26px;
+    font-size: 12px;
+}
+
+.calendar-group-header {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    opacity: 0.65;
+    margin-top: 6px;
+    margin-bottom: 1px;
+    color: #1C1C1C;
+}
+
+.calendar-schedule-card {
+    background: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 7px;
+    padding: 6px 8px;
+    color: #1A1A1A;
+}
+
+.calendar-schedule-card:hover {
+    background: rgba(255, 255, 255, 0.80);
+    border-color: rgba(0, 0, 0, 0.16);
+}
+
+.calendar-schedule-overdue {
+    opacity: 0.72;
+}
+
+.calendar-accent-bar {
+    background-color: #1A5FB4;
+    border-radius: 2px;
+}
+
+.calendar-accent-allday {
+    background-color: #26A269;
+}
+
+.calendar-accent-ongoing {
+    background-color: #E5A50A;
+}
+
+.calendar-accent-overdue {
+    background-color: #A51D2D;
+}
+
+.calendar-item-time {
+    font-size: 11px;
+    font-weight: 600;
+    opacity: 0.78;
+    color: #1D1D1D;
+}
+
+.calendar-item-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: #121212;
+}
+
+.calendar-item-desc {
+    font-size: 11.5px;
+    opacity: 0.70;
+    color: #262626;
+}
+
+.calendar-status-badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 4px;
+}
+
+.calendar-badge-ongoing {
+    background-color: rgba(229, 165, 10, 0.25);
+    color: #5C4300;
+}
+
+.calendar-badge-overdue {
+    background-color: rgba(165, 29, 45, 0.18);
+    color: #6B111C;
+}
+
+.calendar-empty-label {
+    font-size: 12.5px;
+    font-weight: 600;
+    opacity: 0.65;
+    color: #1F1F1F;
+}
+
+.calendar-weekday-btn {
+    padding: 2px 5px;
+    min-width: 30px;
+    min-height: 24px;
+    font-size: 11px;
+}
+
+/* Workspace Sidebar & Navigation Redesign */
+.workspace-sidebar {
+    background-color: alpha(currentColor, 0.035);
+}
+
+.workspace-brand {
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: -0.2px;
+    padding-left: 4px;
+}
+
+.workspace-create-btn {
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-weight: 600;
+    background-color: alpha(currentColor, 0.08);
+    border: 1px solid alpha(currentColor, 0.12);
+    box-shadow: none;
+}
+
+.workspace-create-btn:hover {
+    background-color: alpha(currentColor, 0.13);
+}
+
+.sidebar-section-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    opacity: 0.55;
+}
+
+.sidebar-nav-btn {
+    border-radius: 7px;
+    padding: 6px 10px;
+    min-height: 30px;
+    font-size: 13px;
+    font-weight: 500;
+    box-shadow: none;
+    background-color: transparent;
+}
+
+.sidebar-nav-btn:hover {
+    background-color: alpha(currentColor, 0.07);
+}
+
+.sidebar-nav-active {
+    background-color: alpha(@accent_bg_color, 0.16);
+    color: @accent_color;
+    font-weight: 600;
+}
+
+.sidebar-nav-active:hover {
+    background-color: alpha(@accent_bg_color, 0.22);
+}
+
+.workspace-header {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+}
+
+.workspace-calendar {
+    border-radius: 10px;
+    border: 1px solid alpha(currentColor, 0.12);
+    padding: 6px;
+}
+
+.scheduled-row {
+    background-color: alpha(currentColor, 0.035);
+    border: 1px solid alpha(currentColor, 0.10);
+    border-radius: 9px;
+    padding: 9px 12px;
+}
+
+.scheduled-row:hover {
+    background-color: alpha(currentColor, 0.07);
+    border-color: alpha(currentColor, 0.18);
+}
+
+.scheduled-row-title {
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+.integration-card {
+    background-color: alpha(currentColor, 0.035);
+    border: 1px solid alpha(currentColor, 0.12);
+    border-radius: 9px;
+    padding: 10px 12px;
+}

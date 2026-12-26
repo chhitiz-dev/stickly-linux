@@ -1,4 +1,4 @@
-use crate::models::{now_unix_secs, AppSettings, NoteColor};
+use crate::models::{now_unix_secs, AppSettings, DateFormat, NoteColor, ThemeMode, TimeFormat};
 use crate::note_manager::NoteManager;
 use gtk4::gio;
 use gtk4::glib;
@@ -191,20 +191,27 @@ pub fn set_autostart_enabled(enabled: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Applies Light, Dark, or System preference cleanly via GTK4 application settings.
+pub fn apply_theme_preference(mode: ThemeMode) {
+    if let Some(gtk_settings) = gtk4::Settings::default() {
+        match mode {
+            ThemeMode::System => gtk_settings.reset_property("gtk-application-prefer-dark-theme"),
+            ThemeMode::Light => gtk_settings.set_gtk_application_prefer_dark_theme(false),
+            ThemeMode::Dark => gtk_settings.set_gtk_application_prefer_dark_theme(true),
+        }
+    }
+}
+
 pub fn show_settings_window(
     app: &gtk4::Application,
     parent: Option<&gtk4::ApplicationWindow>,
     manager: &Rc<NoteManager>,
 ) {
-    let mut current = manager.current_settings();
-    current.launch_on_startup = current.launch_on_startup || is_autostart_enabled();
-    let mgr_weak = Rc::downgrade(manager);
-
     let window = gtk4::Window::builder()
         .application(app)
         .title("Stickly Settings")
-        .default_width(430)
-        .resizable(false)
+        .default_width(500)
+        .default_height(600)
         .modal(parent.is_some())
         .build();
 
@@ -216,38 +223,128 @@ pub fn show_settings_window(
     header.set_show_title_buttons(true);
     window.set_titlebar(Some(&header));
 
+    let panel = build_settings_panel(&window, manager);
+    window.set_child(Some(&panel));
+    window.present();
+}
+
+/// Builds the full scrollable Settings panel shared by the workspace Settings page and tray window.
+pub fn build_settings_panel(
+    parent_window: &gtk4::Window,
+    manager: &Rc<NoteManager>,
+) -> gtk4::ScrolledWindow {
+    let mut current = manager.current_settings();
+    current.launch_on_startup = current.launch_on_startup || is_autostart_enabled();
+    let mgr_weak = Rc::downgrade(manager);
+    let state: Rc<RefCell<AppSettings>> = Rc::new(RefCell::new(current));
+
+    let scrolled = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .build();
+
     let root = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(12)
-        .margin_top(16)
-        .margin_bottom(16)
-        .margin_start(18)
-        .margin_end(18)
+        .margin_top(18)
+        .margin_bottom(24)
+        .margin_start(20)
+        .margin_end(20)
         .build();
 
-    let startup_heading = gtk4::Label::builder()
-        .label("Startup & Restoration")
+    // 1. Default Reminder
+    root.append(&section_heading("Default Reminder"));
+    let rem_dd = gtk4::DropDown::from_strings(&[
+        "None",
+        "At schedule time",
+        "5 minutes before",
+        "10 minutes before",
+        "15 minutes before",
+        "30 minutes before",
+        "1 hour before",
+        "1 day before",
+    ]);
+    let rem_idx = match state.borrow().default_reminder_min {
+        None => 0,
+        Some(0) => 1,
+        Some(5) => 2,
+        Some(10) => 3,
+        Some(15) => 4,
+        Some(30) => 5,
+        Some(60) => 6,
+        Some(1440) => 7,
+        _ => 4,
+    };
+    rem_dd.set_selected(rem_idx);
+    root.append(&build_control_row("New schedule reminder", &rem_dd));
+    let rem_hint = gtk4::Label::builder()
+        .label("Applied to newly created schedules. You can override it per schedule.")
         .xalign(0.0)
+        .wrap(true)
         .build();
-    startup_heading.add_css_class("heading");
-    root.append(&startup_heading);
+    rem_hint.add_css_class("settings-hint");
+    root.append(&rem_hint);
+
+    root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    // 2. External Calendar Integrations (optional, Phase 4)
+    root.append(&section_heading("Google Calendar (Optional)"));
+    root.append(&build_integration_card(
+        "Google Calendar",
+        "Not connected • Local SQLite remains primary storage.",
+        "Connect Google",
+        "Two-way Google Calendar API + OAuth 2.0 sync (requires OAuth client setup).",
+    ));
+
+    root.append(&section_heading("Outlook Calendar (Optional)"));
+    root.append(&build_integration_card(
+        "Microsoft Outlook Calendar",
+        "Not connected • Local SQLite remains primary storage.",
+        "Connect Outlook",
+        "Two-way Microsoft Graph API + OAuth 2.0 sync (requires Azure app registration).",
+    ));
+
+    root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    // 3. General Preferences
+    root.append(&section_heading("General"));
+    let theme_dd = gtk4::DropDown::from_strings(&["System", "Light", "Dark"]);
+    theme_dd.set_selected(state.borrow().theme_mode.to_index());
+    root.append(&build_control_row("Theme", &theme_dd));
+
+    let date_dd = gtk4::DropDown::from_strings(&[
+        "Saturday, 26 December",
+        "2026-12-26 (ISO)",
+        "12/26/2026 (US)",
+    ]);
+    date_dd.set_selected(state.borrow().date_format.to_index());
+    root.append(&build_control_row("Date format", &date_dd));
+
+    let time_dd = gtk4::DropDown::from_strings(&["12-hour (2:30 PM)", "24-hour (14:30)"]);
+    time_dd.set_selected(state.borrow().time_format.to_index());
+    root.append(&build_control_row("Time format", &time_dd));
+
+    let week_dd = gtk4::DropDown::from_strings(&["Monday", "Sunday"]);
+    week_dd.set_selected(u32::from(state.borrow().week_start_sunday));
+    root.append(&build_control_row("Week starts on", &week_dd));
 
     let autostart_switch = build_switch_row(
         &root,
         "Launch automatically at login",
-        current.launch_on_startup,
+        state.borrow().launch_on_startup,
     );
     let start_minimized_switch =
-        build_switch_row(&root, "Start minimized", current.start_minimized);
+        build_switch_row(&root, "Start minimized", state.borrow().start_minimized);
     let restore_switch = build_switch_row(
         &root,
         "Restore previously open notes",
-        current.restore_open_notes,
+        state.borrow().restore_open_notes,
     );
     let show_auto_switch = build_switch_row(
         &root,
         "Show notes automatically",
-        current.show_notes_automatically,
+        state.borrow().show_notes_automatically,
     );
 
     // Default colour picker
@@ -266,8 +363,6 @@ pub fn show_settings_window(
         .build();
 
     let checkmarks: Rc<RefCell<Vec<(NoteColor, gtk4::Image)>>> = Rc::new(RefCell::new(Vec::new()));
-    let state: Rc<RefCell<AppSettings>> = Rc::new(RefCell::new(current));
-
     for color in NoteColor::ALL {
         let check = gtk4::Image::from_icon_name("object-select-symbolic");
         check.set_visible(color == state.borrow().default_color);
@@ -294,23 +389,19 @@ pub fn show_settings_window(
         swatch_box.append(&btn);
         checkmarks.borrow_mut().push((color, check));
     }
-
     color_row.append(&color_label);
     color_row.append(&swatch_box);
     root.append(&color_row);
 
     root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-    // Backup & Restore
-    let backup_heading = gtk4::Label::builder()
-        .label("Backup & Restore")
-        .xalign(0.0)
-        .build();
-    backup_heading.add_css_class("heading");
-    root.append(&backup_heading);
-
+    // 4. Backup & Restore
+    root.append(&section_heading("Backup & Restore"));
     let backup_desc = gtk4::Label::builder()
-        .label("Export or restore all text, list, and checklist notes (with formatting) as JSON.")
+        .label(
+            "Export or restore all notes, lists, checklists, and local calendar schedules as JSON. \
+             External OAuth credentials are never exported.",
+        )
         .xalign(0.0)
         .wrap(true)
         .build();
@@ -336,12 +427,70 @@ pub fn show_settings_window(
     log_hint.add_css_class("settings-hint");
     root.append(&log_hint);
 
-    window.set_child(Some(&root));
+    scrolled.set_child(Some(&root));
 
-    // Switch signals
+    // Connect preference signals
     let state_ref = Rc::clone(&state);
     let mgr_ref = Weak::clone(&mgr_weak);
-    let win_ref = window.clone();
+    rem_dd.connect_selected_notify(move |dd| {
+        let val = match dd.selected() {
+            0 => None,
+            1 => Some(0),
+            2 => Some(5),
+            3 => Some(10),
+            4 => Some(15),
+            5 => Some(30),
+            6 => Some(60),
+            7 => Some(1440),
+            _ => Some(15),
+        };
+        state_ref.borrow_mut().default_reminder_min = val;
+        if let Some(mgr) = mgr_ref.upgrade() {
+            mgr.update_settings(state_ref.borrow().clone());
+        }
+    });
+
+    let state_ref = Rc::clone(&state);
+    let mgr_ref = Weak::clone(&mgr_weak);
+    theme_dd.connect_selected_notify(move |dd| {
+        let mode = ThemeMode::from_index(dd.selected());
+        apply_theme_preference(mode);
+        state_ref.borrow_mut().theme_mode = mode;
+        if let Some(mgr) = mgr_ref.upgrade() {
+            mgr.update_settings(state_ref.borrow().clone());
+        }
+    });
+
+    let state_ref = Rc::clone(&state);
+    let mgr_ref = Weak::clone(&mgr_weak);
+    date_dd.connect_selected_notify(move |dd| {
+        state_ref.borrow_mut().date_format = DateFormat::from_index(dd.selected());
+        if let Some(mgr) = mgr_ref.upgrade() {
+            mgr.update_settings(state_ref.borrow().clone());
+        }
+    });
+
+    let state_ref = Rc::clone(&state);
+    let mgr_ref = Weak::clone(&mgr_weak);
+    time_dd.connect_selected_notify(move |dd| {
+        state_ref.borrow_mut().time_format = TimeFormat::from_index(dd.selected());
+        if let Some(mgr) = mgr_ref.upgrade() {
+            mgr.update_settings(state_ref.borrow().clone());
+        }
+    });
+
+    let state_ref = Rc::clone(&state);
+    let mgr_ref = Weak::clone(&mgr_weak);
+    week_dd.connect_selected_notify(move |dd| {
+        state_ref.borrow_mut().week_start_sunday = dd.selected() == 1;
+        if let Some(mgr) = mgr_ref.upgrade() {
+            mgr.update_settings(state_ref.borrow().clone());
+        }
+    });
+
+    let state_ref = Rc::clone(&state);
+    let mgr_ref = Weak::clone(&mgr_weak);
+    let win_ref = parent_window.clone();
     let reverting_autostart = Rc::new(Cell::new(false));
     autostart_switch.connect_state_set(move |sw, enabled| {
         if reverting_autostart.get() {
@@ -396,8 +545,7 @@ pub fn show_settings_window(
         glib::Propagation::Proceed
     });
 
-    // Backup / Restore buttons
-    let win_ref = window.clone();
+    let win_ref = parent_window.clone();
     let mgr_ref = Weak::clone(&mgr_weak);
     export_btn.connect_clicked(move |_| {
         let dialog = gtk4::FileDialog::builder()
@@ -429,7 +577,7 @@ pub fn show_settings_window(
         });
     });
 
-    let win_ref = window.clone();
+    let win_ref = parent_window.clone();
     let mgr_ref = Weak::clone(&mgr_weak);
     import_btn.connect_clicked(move |_| {
         let dialog = gtk4::FileDialog::builder()
@@ -462,7 +610,70 @@ pub fn show_settings_window(
         });
     });
 
-    window.present();
+    scrolled
+}
+
+fn section_heading(text: &str) -> gtk4::Label {
+    let lbl = gtk4::Label::builder().label(text).xalign(0.0).build();
+    lbl.add_css_class("heading");
+    lbl
+}
+
+fn build_control_row(label_text: &str, control: &impl IsA<gtk4::Widget>) -> gtk4::Box {
+    let row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(12)
+        .build();
+    let label = gtk4::Label::builder()
+        .label(label_text)
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    row.append(&label);
+    row.append(control);
+    row
+}
+
+fn build_integration_card(
+    _provider: &str,
+    status_text: &str,
+    button_label: &str,
+    note_text: &str,
+) -> gtk4::Box {
+    let card = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(6)
+        .build();
+    card.add_css_class("integration-card");
+
+    let top = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(10)
+        .build();
+    let status = gtk4::Label::builder()
+        .label(status_text)
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .build();
+    let connect_btn = gtk4::Button::builder()
+        .label(button_label)
+        .sensitive(false)
+        .tooltip_text("OAuth 2.0 calendar sync will be enabled in Phase 4")
+        .build();
+    top.append(&status);
+    top.append(&connect_btn);
+
+    let meta = gtk4::Label::builder()
+        .label(format!("{note_text} Last sync: Never  •  Errors: None"))
+        .xalign(0.0)
+        .wrap(true)
+        .build();
+    meta.add_css_class("settings-hint");
+
+    card.append(&top);
+    card.append(&meta);
+    card
 }
 
 fn build_switch_row(parent: &gtk4::Box, label_text: &str, active: bool) -> gtk4::Switch {

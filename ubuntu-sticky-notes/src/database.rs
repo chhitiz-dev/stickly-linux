@@ -1,6 +1,7 @@
 use crate::models::{
-    now_unix_secs, AppSettings, BackupBundle, ChecklistItem, ListStyle, Note, NoteColor, NoteType,
-    NoteWithItems, TextSpan, CURRENT_BACKUP_SCHEMA_VERSION,
+    now_unix_secs, AppSettings, BackupBundle, CalendarReminder, CalendarSchedule,
+    CalendarScheduleWithReminders, ChecklistItem, DateFormat, ListStyle, Note, NoteColor, NoteType,
+    NoteWithItems, TextSpan, ThemeMode, TimeFormat, CURRENT_BACKUP_SCHEMA_VERSION,
 };
 use gtk4::glib;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -10,7 +11,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const LATEST_SCHEMA_VERSION: i32 = 3;
+const LATEST_SCHEMA_VERSION: i32 = 5;
 
 #[derive(Debug)]
 pub enum DbError {
@@ -108,9 +109,9 @@ impl Database {
             return Ok(());
         }
 
-        // Disable foreign keys only when rebuilding `notes` in v2 -> v3 so ON DELETE CASCADE
-        // does not drop existing checklist_items rows while swapping the `notes` table.
-        if current_version < 3 {
+        // Disable foreign keys only when rebuilding `notes` (v2 -> v3 or v3 -> v4) so
+        // ON DELETE CASCADE does not drop existing checklist/calendar rows during table swap.
+        if current_version < 4 {
             conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
         }
 
@@ -125,7 +126,7 @@ impl Database {
                         title           TEXT NOT NULL DEFAULT '',
                         content         TEXT NOT NULL DEFAULT '',
                         formatting_json TEXT NOT NULL DEFAULT '[]',
-                        note_type       TEXT NOT NULL CHECK (note_type IN ('text', 'list', 'checklist')),
+                        note_type       TEXT NOT NULL CHECK (note_type IN ('text', 'list', 'checklist', 'calendar')),
                         list_style      TEXT NOT NULL DEFAULT 'bullet' CHECK (list_style IN ('bullet', 'numbered')),
                         color           TEXT NOT NULL CHECK (color IN ('yellow', 'blue', 'green', 'pink', 'purple', 'white')),
                         pos_x           INTEGER,
@@ -158,13 +159,20 @@ impl Database {
                         start_minimized          INTEGER NOT NULL DEFAULT 0,
                         restore_open_notes       INTEGER NOT NULL DEFAULT 1,
                         show_notes_automatically INTEGER NOT NULL DEFAULT 1,
-                        default_color            TEXT NOT NULL DEFAULT 'yellow'
+                        default_color            TEXT NOT NULL DEFAULT 'yellow',
+                        default_reminder_min     INTEGER DEFAULT 15,
+                        theme_mode               TEXT NOT NULL DEFAULT 'system',
+                        time_format              TEXT NOT NULL DEFAULT '12h',
+                        date_format              TEXT NOT NULL DEFAULT 'long',
+                        week_start_sunday        INTEGER NOT NULL DEFAULT 0
                     );
 
                     INSERT OR IGNORE INTO app_settings (
-                        id, launch_on_startup, start_minimized, restore_open_notes, show_notes_automatically, default_color
+                        id, launch_on_startup, start_minimized, restore_open_notes,
+                        show_notes_automatically, default_color, default_reminder_min,
+                        theme_mode, time_format, date_format, week_start_sunday
                     )
-                    VALUES (1, 0, 0, 1, 1, 'yellow');
+                    VALUES (1, 0, 0, 1, 1, 'yellow', 15, 'system', '12h', 'long', 0);
 
                     CREATE INDEX IF NOT EXISTS idx_notes_open_archived
                         ON notes (is_archived, is_open, is_pinned);
@@ -174,6 +182,7 @@ impl Database {
                         ON checklist_items (note_id, is_checked, position ASC);
                     ",
                 )?;
+                Self::create_calendar_tables_tx(&tx)?;
             } else {
                 if current_version < 2 {
                     if !Self::has_column(&tx, "app_settings", "start_minimized")? {
@@ -252,6 +261,84 @@ impl Database {
                         )?;
                     }
                 }
+
+                if current_version < 4 {
+                    // Rebuild `notes` to widen note_type CHECK to include 'calendar'.
+                    tx.execute_batch(
+                        "
+                        CREATE TABLE notes_v4 (
+                            id              TEXT PRIMARY KEY,
+                            title           TEXT NOT NULL DEFAULT '',
+                            content         TEXT NOT NULL DEFAULT '',
+                            formatting_json TEXT NOT NULL DEFAULT '[]',
+                            note_type       TEXT NOT NULL CHECK (note_type IN ('text', 'list', 'checklist', 'calendar')),
+                            list_style      TEXT NOT NULL DEFAULT 'bullet' CHECK (list_style IN ('bullet', 'numbered')),
+                            color           TEXT NOT NULL CHECK (color IN ('yellow', 'blue', 'green', 'pink', 'purple', 'white')),
+                            pos_x           INTEGER,
+                            pos_y           INTEGER,
+                            width           INTEGER NOT NULL DEFAULT 280,
+                            height          INTEGER NOT NULL DEFAULT 290,
+                            is_open         INTEGER NOT NULL DEFAULT 1,
+                            is_minimized    INTEGER NOT NULL DEFAULT 0,
+                            is_pinned       INTEGER NOT NULL DEFAULT 0,
+                            always_on_top   INTEGER NOT NULL DEFAULT 0,
+                            is_archived     INTEGER NOT NULL DEFAULT 0,
+                            created_at      INTEGER NOT NULL,
+                            updated_at      INTEGER NOT NULL
+                        );
+
+                        INSERT INTO notes_v4 (
+                            id, title, content, formatting_json, note_type, list_style, color,
+                            pos_x, pos_y, width, height,
+                            is_open, is_minimized, is_pinned, always_on_top, is_archived,
+                            created_at, updated_at
+                        )
+                        SELECT
+                            id, title, content, formatting_json, note_type, list_style, color,
+                            pos_x, pos_y, width, height,
+                            is_open, is_minimized, is_pinned, always_on_top, is_archived,
+                            created_at, updated_at
+                        FROM notes;
+
+                        DROP TABLE notes;
+                        ALTER TABLE notes_v4 RENAME TO notes;
+
+                        CREATE INDEX IF NOT EXISTS idx_notes_open_archived
+                            ON notes (is_archived, is_open, is_pinned);
+                        CREATE INDEX IF NOT EXISTS idx_notes_updated
+                            ON notes (updated_at DESC);
+                        ",
+                    )?;
+                    Self::create_calendar_tables_tx(&tx)?;
+                }
+
+                if current_version < 5 {
+                    if !Self::has_column(&tx, "app_settings", "default_reminder_min")? {
+                        tx.execute_batch(
+                            "ALTER TABLE app_settings ADD COLUMN default_reminder_min INTEGER DEFAULT 15;",
+                        )?;
+                    }
+                    if !Self::has_column(&tx, "app_settings", "theme_mode")? {
+                        tx.execute_batch(
+                            "ALTER TABLE app_settings ADD COLUMN theme_mode TEXT NOT NULL DEFAULT 'system';",
+                        )?;
+                    }
+                    if !Self::has_column(&tx, "app_settings", "time_format")? {
+                        tx.execute_batch(
+                            "ALTER TABLE app_settings ADD COLUMN time_format TEXT NOT NULL DEFAULT '12h';",
+                        )?;
+                    }
+                    if !Self::has_column(&tx, "app_settings", "date_format")? {
+                        tx.execute_batch(
+                            "ALTER TABLE app_settings ADD COLUMN date_format TEXT NOT NULL DEFAULT 'long';",
+                        )?;
+                    }
+                    if !Self::has_column(&tx, "app_settings", "week_start_sunday")? {
+                        tx.execute_batch(
+                            "ALTER TABLE app_settings ADD COLUMN week_start_sunday INTEGER NOT NULL DEFAULT 0;",
+                        )?;
+                    }
+                }
             }
 
             tx.pragma_update(None, "user_version", LATEST_SCHEMA_VERSION)?;
@@ -262,6 +349,65 @@ impl Database {
         let fk_res = conn.execute_batch("PRAGMA foreign_keys = ON;");
         res?;
         fk_res?;
+        Ok(())
+    }
+
+    fn create_calendar_tables_tx(tx: &Transaction<'_>) -> Result<(), DbError> {
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS calendar_schedules (
+                id                  TEXT PRIMARY KEY,
+                note_id             TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                title               TEXT NOT NULL,
+                description         TEXT NOT NULL DEFAULT '',
+                start_datetime      TEXT NOT NULL,
+                end_datetime        TEXT NOT NULL,
+                is_all_day          INTEGER NOT NULL DEFAULT 0,
+                timezone            TEXT NOT NULL DEFAULT 'UTC',
+                recurrence_rule     TEXT,
+                recurrence_end_date TEXT,
+                recurrence_count    INTEGER,
+                parent_schedule_id  TEXT REFERENCES calendar_schedules(id) ON DELETE CASCADE,
+                exception_date      TEXT,
+                is_cancelled        INTEGER NOT NULL DEFAULT 0,
+                created_at          INTEGER NOT NULL,
+                updated_at          INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS calendar_reminders (
+                id                  TEXT PRIMARY KEY,
+                schedule_id         TEXT NOT NULL REFERENCES calendar_schedules(id) ON DELETE CASCADE,
+                reminder_offset_min INTEGER NOT NULL,
+                notification_status TEXT NOT NULL DEFAULT 'pending',
+                notified_at         INTEGER
+            );
+
+            -- Sync metadata only (OAuth tokens & secrets are never stored in SQLite).
+            CREATE TABLE IF NOT EXISTS calendar_sync (
+                id                   TEXT PRIMARY KEY,
+                schedule_id          TEXT NOT NULL REFERENCES calendar_schedules(id) ON DELETE CASCADE,
+                provider             TEXT NOT NULL,
+                external_calendar_id TEXT NOT NULL,
+                external_event_id    TEXT NOT NULL,
+                external_updated_at  TEXT,
+                last_synced_at       INTEGER,
+                sync_status          TEXT NOT NULL DEFAULT 'local_only',
+                sync_error           TEXT,
+                UNIQUE (provider, external_calendar_id, external_event_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_calendar_schedules_note_start
+                ON calendar_schedules (note_id, is_cancelled, start_datetime);
+            CREATE INDEX IF NOT EXISTS idx_calendar_schedules_range
+                ON calendar_schedules (start_datetime, end_datetime);
+            CREATE INDEX IF NOT EXISTS idx_calendar_schedules_parent
+                ON calendar_schedules (parent_schedule_id, exception_date);
+            CREATE INDEX IF NOT EXISTS idx_calendar_reminders_schedule
+                ON calendar_reminders (schedule_id, notification_status);
+            CREATE INDEX IF NOT EXISTS idx_calendar_sync_schedule
+                ON calendar_sync (schedule_id, provider);
+            ",
+        )?;
         Ok(())
     }
 
@@ -565,7 +711,9 @@ impl Database {
             .conn
             .query_row(
                 "
-                SELECT launch_on_startup, start_minimized, restore_open_notes, show_notes_automatically, default_color
+                SELECT launch_on_startup, start_minimized, restore_open_notes,
+                       show_notes_automatically, default_color, default_reminder_min,
+                       theme_mode, time_format, date_format, week_start_sunday
                 FROM app_settings
                 WHERE id = 1
                 ",
@@ -576,12 +724,22 @@ impl Database {
                     let restore: i32 = row.get(2)?;
                     let show_auto: i32 = row.get(3)?;
                     let color_str: String = row.get(4)?;
+                    let def_rem: Option<i32> = row.get(5)?;
+                    let theme_str: String = row.get(6)?;
+                    let time_str: String = row.get(7)?;
+                    let date_str: String = row.get(8)?;
+                    let week_sun: i32 = row.get(9)?;
                     Ok(AppSettings {
                         launch_on_startup: launch != 0,
                         start_minimized: start_min != 0,
                         restore_open_notes: restore != 0,
                         show_notes_automatically: show_auto != 0,
                         default_color: NoteColor::from_db(&color_str),
+                        default_reminder_min: def_rem,
+                        theme_mode: ThemeMode::from_db(&theme_str),
+                        time_format: TimeFormat::from_db(&time_str),
+                        date_format: DateFormat::from_db(&date_str),
+                        week_start_sunday: week_sun != 0,
                     })
                 },
             )
@@ -601,15 +759,22 @@ impl Database {
         tx.execute(
             "
             INSERT INTO app_settings (
-                id, launch_on_startup, start_minimized, restore_open_notes, show_notes_automatically, default_color
+                id, launch_on_startup, start_minimized, restore_open_notes,
+                show_notes_automatically, default_color, default_reminder_min,
+                theme_mode, time_format, date_format, week_start_sunday
             )
-            VALUES (1, ?1, ?2, ?3, ?4, ?5)
+            VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
             ON CONFLICT(id) DO UPDATE SET
                 launch_on_startup        = excluded.launch_on_startup,
                 start_minimized          = excluded.start_minimized,
                 restore_open_notes       = excluded.restore_open_notes,
                 show_notes_automatically = excluded.show_notes_automatically,
-                default_color            = excluded.default_color
+                default_color            = excluded.default_color,
+                default_reminder_min     = excluded.default_reminder_min,
+                theme_mode               = excluded.theme_mode,
+                time_format              = excluded.time_format,
+                date_format              = excluded.date_format,
+                week_start_sunday        = excluded.week_start_sunday
             ",
             params![
                 i32::from(settings.launch_on_startup),
@@ -617,9 +782,267 @@ impl Database {
                 i32::from(settings.restore_open_notes),
                 i32::from(settings.show_notes_automatically),
                 settings.default_color.as_str(),
+                settings.default_reminder_min,
+                settings.theme_mode.as_str(),
+                settings.time_format.as_str(),
+                settings.date_format.as_str(),
+                i32::from(settings.week_start_sunday),
             ],
         )?;
         Ok(())
+    }
+
+    pub fn save_calendar_schedule(
+        &mut self,
+        schedule: &CalendarSchedule,
+        reminders: &[CalendarReminder],
+    ) -> Result<(), DbError> {
+        let tx = self.conn.transaction()?;
+        Self::upsert_calendar_schedule_tx(&tx, schedule)?;
+        Self::replace_calendar_reminders_tx(&tx, &schedule.id, reminders)?;
+        {
+            let mut stmt = tx.prepare_cached("UPDATE notes SET updated_at = ?1 WHERE id = ?2")?;
+            stmt.execute(params![now_unix_secs(), schedule.note_id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_calendar_schedule(&mut self, schedule_id: &str) -> Result<(), DbError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM calendar_schedules WHERE id = ?1",
+            params![schedule_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_calendar_schedules_for_note(
+        &self,
+        note_id: &str,
+    ) -> Result<Vec<(CalendarSchedule, Vec<CalendarReminder>)>, DbError> {
+        let mut stmt = self.conn.prepare_cached(
+            "
+            SELECT id, note_id, title, description, start_datetime, end_datetime,
+                   is_all_day, timezone, recurrence_rule, recurrence_end_date,
+                   recurrence_count, parent_schedule_id, exception_date, is_cancelled,
+                   created_at, updated_at
+            FROM calendar_schedules
+            WHERE note_id = ?1 AND is_cancelled = 0
+            ORDER BY start_datetime ASC, title ASC
+            ",
+        )?;
+        let rows = stmt.query_map(params![note_id], Self::row_to_calendar_schedule)?;
+        let mut schedules = Vec::new();
+        for row in rows {
+            schedules.push(row?);
+        }
+        self.attach_reminders_batch(schedules)
+    }
+
+    pub fn list_all_calendar_schedules(
+        &self,
+    ) -> Result<Vec<CalendarScheduleWithReminders>, DbError> {
+        let mut stmt = self.conn.prepare_cached(
+            "
+            SELECT id, note_id, title, description, start_datetime, end_datetime,
+                   is_all_day, timezone, recurrence_rule, recurrence_end_date,
+                   recurrence_count, parent_schedule_id, exception_date, is_cancelled,
+                   created_at, updated_at
+            FROM calendar_schedules
+            ORDER BY start_datetime ASC, created_at ASC
+            ",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_calendar_schedule)?;
+        let mut schedules = Vec::new();
+        for row in rows {
+            schedules.push(row?);
+        }
+        let paired = self.attach_reminders_batch(schedules)?;
+        Ok(paired
+            .into_iter()
+            .map(|(schedule, reminders)| CalendarScheduleWithReminders {
+                schedule,
+                reminders,
+            })
+            .collect())
+    }
+
+    pub fn list_all_calendar_schedules_active(
+        &self,
+    ) -> Result<Vec<(CalendarSchedule, Vec<CalendarReminder>)>, DbError> {
+        let mut stmt = self.conn.prepare_cached(
+            "
+            SELECT id, note_id, title, description, start_datetime, end_datetime,
+                   is_all_day, timezone, recurrence_rule, recurrence_end_date,
+                   recurrence_count, parent_schedule_id, exception_date, is_cancelled,
+                   created_at, updated_at
+            FROM calendar_schedules
+            WHERE is_cancelled = 0
+            ORDER BY start_datetime ASC, title ASC
+            ",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_calendar_schedule)?;
+        let mut schedules = Vec::new();
+        for row in rows {
+            schedules.push(row?);
+        }
+        self.attach_reminders_batch(schedules)
+    }
+
+    fn upsert_calendar_schedule_tx(
+        tx: &Transaction<'_>,
+        s: &CalendarSchedule,
+    ) -> Result<(), DbError> {
+        let mut stmt = tx.prepare_cached(
+            "
+            INSERT INTO calendar_schedules (
+                id, note_id, title, description, start_datetime, end_datetime,
+                is_all_day, timezone, recurrence_rule, recurrence_end_date,
+                recurrence_count, parent_schedule_id, exception_date, is_cancelled,
+                created_at, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14,
+                ?15, ?16
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                note_id             = excluded.note_id,
+                title               = excluded.title,
+                description         = excluded.description,
+                start_datetime      = excluded.start_datetime,
+                end_datetime        = excluded.end_datetime,
+                is_all_day          = excluded.is_all_day,
+                timezone            = excluded.timezone,
+                recurrence_rule     = excluded.recurrence_rule,
+                recurrence_end_date = excluded.recurrence_end_date,
+                recurrence_count    = excluded.recurrence_count,
+                parent_schedule_id  = excluded.parent_schedule_id,
+                exception_date      = excluded.exception_date,
+                is_cancelled        = excluded.is_cancelled,
+                updated_at          = excluded.updated_at
+            ",
+        )?;
+        stmt.execute(params![
+            s.id,
+            s.note_id,
+            s.title,
+            s.description,
+            s.start_datetime,
+            s.end_datetime,
+            i32::from(s.is_all_day),
+            s.timezone,
+            s.recurrence_rule,
+            s.recurrence_end_date,
+            s.recurrence_count,
+            s.parent_schedule_id,
+            s.exception_date,
+            i32::from(s.is_cancelled),
+            s.created_at,
+            s.updated_at,
+        ])?;
+        Ok(())
+    }
+
+    fn replace_calendar_reminders_tx(
+        tx: &Transaction<'_>,
+        schedule_id: &str,
+        reminders: &[CalendarReminder],
+    ) -> Result<(), DbError> {
+        {
+            let mut del =
+                tx.prepare_cached("DELETE FROM calendar_reminders WHERE schedule_id = ?1")?;
+            del.execute(params![schedule_id])?;
+        }
+        if reminders.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = tx.prepare_cached(
+            "
+            INSERT INTO calendar_reminders (
+                id, schedule_id, reminder_offset_min, notification_status, notified_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5)
+            ",
+        )?;
+        for rem in reminders {
+            stmt.execute(params![
+                rem.id,
+                schedule_id,
+                rem.reminder_offset_min,
+                rem.notification_status,
+                rem.notified_at,
+            ])?;
+        }
+        Ok(())
+    }
+
+    fn attach_reminders_batch(
+        &self,
+        schedules: Vec<CalendarSchedule>,
+    ) -> Result<Vec<(CalendarSchedule, Vec<CalendarReminder>)>, DbError> {
+        if schedules.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<&str> = schedules.iter().map(|s| s.id.as_str()).collect();
+        let placeholders = std::iter::repeat_n("?", ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "
+            SELECT id, schedule_id, reminder_offset_min, notification_status, notified_at
+            FROM calendar_reminders
+            WHERE schedule_id IN ({placeholders})
+            ORDER BY reminder_offset_min ASC
+            "
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+            Ok(CalendarReminder {
+                id: row.get(0)?,
+                schedule_id: row.get(1)?,
+                reminder_offset_min: row.get(2)?,
+                notification_status: row.get(3)?,
+                notified_at: row.get(4)?,
+            })
+        })?;
+        let mut grouped: HashMap<String, Vec<CalendarReminder>> = HashMap::new();
+        for row in rows {
+            let rem = row?;
+            grouped
+                .entry(rem.schedule_id.clone())
+                .or_default()
+                .push(rem);
+        }
+        Ok(schedules
+            .into_iter()
+            .map(|s| {
+                let rems = grouped.remove(&s.id).unwrap_or_default();
+                (s, rems)
+            })
+            .collect())
+    }
+
+    fn row_to_calendar_schedule(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalendarSchedule> {
+        Ok(CalendarSchedule {
+            id: row.get(0)?,
+            note_id: row.get(1)?,
+            title: row.get(2)?,
+            description: row.get(3)?,
+            start_datetime: row.get(4)?,
+            end_datetime: row.get(5)?,
+            is_all_day: row.get::<_, i32>(6)? != 0,
+            timezone: row.get(7)?,
+            recurrence_rule: row.get(8)?,
+            recurrence_end_date: row.get(9)?,
+            recurrence_count: row.get(10)?,
+            parent_schedule_id: row.get(11)?,
+            exception_date: row.get(12)?,
+            is_cancelled: row.get::<_, i32>(13)? != 0,
+            created_at: row.get(14)?,
+            updated_at: row.get(15)?,
+        })
     }
 
     pub fn export_backup(&self, path: &Path) -> Result<(), DbError> {
@@ -632,6 +1055,7 @@ impl Database {
             exported_at: now_unix_secs(),
             settings: self.load_settings()?,
             notes: active,
+            calendar_schedules: self.list_all_calendar_schedules()?,
         };
 
         let json = serde_json::to_string_pretty(&bundle)?;
@@ -639,7 +1063,8 @@ impl Database {
         Ok(())
     }
 
-    /// Imports a JSON backup (supports both schema v1 and v2) atomically; returns restored note count.
+    /// Imports a JSON backup (schema v1, v2, or v3) atomically; returns restored note count.
+    /// OAuth credentials and external sync metadata are intentionally never imported.
     pub fn import_backup(&mut self, path: &Path) -> Result<usize, DbError> {
         let raw = fs::read_to_string(path)?;
         let bundle: BackupBundle = serde_json::from_str(&raw)?;
@@ -668,6 +1093,14 @@ impl Database {
                 }
                 Self::replace_checklist_items_tx(&tx, &entry.note.id, &normalized)?;
             }
+        }
+        for cal_entry in &bundle.calendar_schedules {
+            Self::upsert_calendar_schedule_tx(&tx, &cal_entry.schedule)?;
+            Self::replace_calendar_reminders_tx(
+                &tx,
+                &cal_entry.schedule.id,
+                &cal_entry.reminders,
+            )?;
         }
         tx.commit()?;
         Ok(count)
@@ -1063,6 +1496,11 @@ mod tests {
                 restore_open_notes: false,
                 show_notes_automatically: false,
                 default_color: NoteColor::Purple,
+                default_reminder_min: Some(30),
+                theme_mode: ThemeMode::Dark,
+                time_format: TimeFormat::H24,
+                date_format: DateFormat::Iso,
+                week_start_sunday: true,
             };
             db.save_settings(&settings).expect("save settings");
         }
@@ -1074,7 +1512,148 @@ mod tests {
             assert!(!loaded.restore_open_notes);
             assert!(!loaded.show_notes_automatically);
             assert_eq!(loaded.default_color, NoteColor::Purple);
+            assert_eq!(loaded.default_reminder_min, Some(30));
+            assert_eq!(loaded.theme_mode, ThemeMode::Dark);
+            assert_eq!(loaded.time_format, TimeFormat::H24);
+            assert_eq!(loaded.date_format, DateFormat::Iso);
+            assert!(loaded.week_start_sunday);
         }
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(tmp.with_extension("db-wal"));
+        let _ = fs::remove_file(tmp.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn calendar_note_schedules_and_backup_roundtrip() {
+        let mut db = Database::open_in_memory().expect("db1");
+        let cal = Note::new(NoteType::Calendar, NoteColor::Blue);
+        db.create_note(&cal).expect("create calendar note");
+
+        let sched = CalendarSchedule {
+            id: "sched-1".into(),
+            note_id: cal.id.clone(),
+            title: "Monthly Review".into(),
+            description: "Prepare slides".into(),
+            start_datetime: "2026-12-26T14:00".into(),
+            end_datetime: "2026-12-26T15:00".into(),
+            is_all_day: false,
+            timezone: "UTC".into(),
+            recurrence_rule: Some("FREQ=MONTHLY;BYMONTHDAY=26".into()),
+            recurrence_end_date: None,
+            recurrence_count: None,
+            parent_schedule_id: None,
+            exception_date: None,
+            is_cancelled: false,
+            created_at: 100,
+            updated_at: 100,
+        };
+        let rem = CalendarReminder::new(&sched.id, 15);
+        db.save_calendar_schedule(&sched, &[rem])
+            .expect("save schedule");
+
+        let loaded = db
+            .list_calendar_schedules_for_note(&cal.id)
+            .expect("list schedules");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].0.title, "Monthly Review");
+        assert_eq!(loaded[0].1.len(), 1);
+        assert_eq!(loaded[0].1[0].reminder_offset_min, 15);
+
+        let tmp = std::env::temp_dir().join(format!("stickly_cal_bak_{}.json", Uuid::new_v4()));
+        db.export_backup(&tmp).expect("export v3 backup");
+
+        let mut db2 = Database::open_in_memory().expect("db2");
+        db2.import_backup(&tmp).expect("import v3 backup");
+        let restored = db2
+            .list_calendar_schedules_for_note(&cal.id)
+            .expect("load restored schedules");
+        assert_eq!(restored.len(), 1);
+        assert_eq!(
+            restored[0].0.recurrence_rule.as_deref(),
+            Some("FREQ=MONTHLY;BYMONTHDAY=26")
+        );
+        assert_eq!(restored[0].1.len(), 1);
+
+        // Cascade delete removes schedules when parent Calendar Note is deleted
+        db2.delete_note(&cal.id).expect("delete calendar note");
+        assert!(db2
+            .list_calendar_schedules_for_note(&cal.id)
+            .expect("empty after delete")
+            .is_empty());
+
+        let _ = fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn migrate_v3_database_preserves_notes_and_adds_calendar() {
+        let tmp = std::env::temp_dir().join(format!("stickly_mig_v3_{}.db", Uuid::new_v4()));
+        {
+            let conn = Connection::open(&tmp).expect("create v3 db");
+            conn.execute_batch(
+                "
+                CREATE TABLE notes (
+                    id              TEXT PRIMARY KEY,
+                    title           TEXT NOT NULL DEFAULT '',
+                    content         TEXT NOT NULL DEFAULT '',
+                    formatting_json TEXT NOT NULL DEFAULT '[]',
+                    note_type       TEXT NOT NULL CHECK (note_type IN ('text', 'list', 'checklist')),
+                    list_style      TEXT NOT NULL DEFAULT 'bullet' CHECK (list_style IN ('bullet', 'numbered')),
+                    color           TEXT NOT NULL CHECK (color IN ('yellow', 'blue', 'green', 'pink', 'purple', 'white')),
+                    pos_x           INTEGER,
+                    pos_y           INTEGER,
+                    width           INTEGER NOT NULL DEFAULT 280,
+                    height          INTEGER NOT NULL DEFAULT 290,
+                    is_open         INTEGER NOT NULL DEFAULT 1,
+                    is_minimized    INTEGER NOT NULL DEFAULT 0,
+                    is_pinned       INTEGER NOT NULL DEFAULT 0,
+                    always_on_top   INTEGER NOT NULL DEFAULT 0,
+                    is_archived     INTEGER NOT NULL DEFAULT 0,
+                    created_at      INTEGER NOT NULL,
+                    updated_at      INTEGER NOT NULL
+                );
+                CREATE TABLE checklist_items (
+                    id                TEXT PRIMARY KEY,
+                    note_id           TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                    text              TEXT NOT NULL,
+                    is_checked        INTEGER NOT NULL DEFAULT 0,
+                    position          INTEGER NOT NULL DEFAULT 0,
+                    original_position INTEGER NOT NULL DEFAULT 0,
+                    created_at        INTEGER NOT NULL,
+                    updated_at        INTEGER NOT NULL
+                );
+                CREATE TABLE app_settings (
+                    id                       INTEGER PRIMARY KEY CHECK (id = 1),
+                    launch_on_startup        INTEGER NOT NULL DEFAULT 0,
+                    start_minimized          INTEGER NOT NULL DEFAULT 0,
+                    restore_open_notes       INTEGER NOT NULL DEFAULT 1,
+                    show_notes_automatically INTEGER NOT NULL DEFAULT 1,
+                    default_color            TEXT NOT NULL DEFAULT 'yellow'
+                );
+                INSERT INTO app_settings VALUES (1, 0, 0, 1, 1, 'yellow');
+                INSERT INTO notes VALUES (
+                    'n-list', 'Old List', '', '[]', 'list', 'numbered', 'green',
+                    NULL, NULL, 280, 290, 1, 0, 0, 0, 0, 1000, 1000
+                );
+                INSERT INTO checklist_items VALUES ('ci-1', 'n-list', 'Milk', 0, 0, 0, 1000, 1000);
+                PRAGMA user_version = 3;
+                ",
+            )
+            .expect("seed v3 db");
+        }
+
+        let mut db = Database::open_at(&tmp).expect("migrate v3 to v4");
+        let existing = db
+            .get_note_with_items("n-list")
+            .expect("load list")
+            .expect("list preserved");
+        assert_eq!(existing.note.list_style, ListStyle::Numbered);
+        assert_eq!(existing.items.len(), 1);
+
+        let cal = Note::new(NoteType::Calendar, NoteColor::Yellow);
+        db.create_note(&cal)
+            .expect("create calendar note after v4 migration");
+
+        drop(db);
         let _ = fs::remove_file(&tmp);
         let _ = fs::remove_file(tmp.with_extension("db-wal"));
         let _ = fs::remove_file(tmp.with_extension("db-shm"));
