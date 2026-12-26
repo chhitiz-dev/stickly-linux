@@ -1049,10 +1049,8 @@ pub fn show_schedule_form_dialog(
             let (s_str, e_str) = if all_day {
                 (format_datetime(sd, None), format_datetime(ed, None))
             } else {
-                let st = CivilTime::parse(&st_dup.text()).unwrap_or(CivilTime {
-                    hour: 9,
-                    minute: 0,
-                });
+                let st =
+                    CivilTime::parse(&st_dup.text()).unwrap_or(CivilTime { hour: 9, minute: 0 });
                 let et = CivilTime::parse(&et_dup.text()).unwrap_or(st);
                 (format_datetime(sd, Some(st)), format_datetime(ed, Some(et)))
             };

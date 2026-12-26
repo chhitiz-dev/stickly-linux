@@ -223,8 +223,7 @@ impl WorkspaceWindow {
         notes_section.set_margin_top(12);
         nav_inner.append(&notes_section);
 
-        let btn_text =
-            build_nav_button("document-edit-symbolic", WorkspacePage::TextNotes.title());
+        let btn_text = build_nav_button("document-edit-symbolic", WorkspacePage::TextNotes.title());
         nav_inner.append(&btn_text);
         nav_buttons.push((WorkspacePage::TextNotes, btn_text));
 
@@ -612,12 +611,13 @@ impl WorkspaceWindow {
             old.remove();
         }
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(Duration::from_millis(SEARCH_DEBOUNCE_MS), move || {
-            if let Some(w) = weak.upgrade() {
-                w.sched_search_timer.borrow_mut().take();
-                w.render_scheduled_page();
-            }
-        });
+        let id =
+            glib::timeout_add_local_once(Duration::from_millis(SEARCH_DEBOUNCE_MS), move || {
+                if let Some(w) = weak.upgrade() {
+                    w.sched_search_timer.borrow_mut().take();
+                    w.render_scheduled_page();
+                }
+            });
         *self.sched_search_timer.borrow_mut() = Some(id);
     }
 
@@ -626,12 +626,13 @@ impl WorkspaceWindow {
             old.remove();
         }
         let weak = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(Duration::from_millis(SEARCH_DEBOUNCE_MS), move || {
-            if let Some(w) = weak.upgrade() {
-                w.notes_search_timer.borrow_mut().take();
-                w.render_notes_page();
-            }
-        });
+        let id =
+            glib::timeout_add_local_once(Duration::from_millis(SEARCH_DEBOUNCE_MS), move || {
+                if let Some(w) = weak.upgrade() {
+                    w.notes_search_timer.borrow_mut().take();
+                    w.render_notes_page();
+                }
+            });
         *self.notes_search_timer.borrow_mut() = Some(id);
     }
 

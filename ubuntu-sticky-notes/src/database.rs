@@ -1096,11 +1096,7 @@ impl Database {
         }
         for cal_entry in &bundle.calendar_schedules {
             Self::upsert_calendar_schedule_tx(&tx, &cal_entry.schedule)?;
-            Self::replace_calendar_reminders_tx(
-                &tx,
-                &cal_entry.schedule.id,
-                &cal_entry.reminders,
-            )?;
+            Self::replace_calendar_reminders_tx(&tx, &cal_entry.schedule.id, &cal_entry.reminders)?;
         }
         tx.commit()?;
         Ok(count)
