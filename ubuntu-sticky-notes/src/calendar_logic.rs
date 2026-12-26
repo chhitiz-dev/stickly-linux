@@ -867,7 +867,10 @@ mod tests {
             by_days: Vec::new(),
             by_month_day: Some(15),
         };
-        assert_eq!(custom.to_rrule_string(), "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15");
+        assert_eq!(
+            custom.to_rrule_string(),
+            "FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=15"
+        );
         assert_eq!(custom.human_label(), "Every 2 months on day 15");
     }
 
@@ -889,9 +892,7 @@ mod tests {
         // Standup on Fri 25, Mon 28, Tue 29 = 3; Conference on Sat 26, Sun 27, Mon 28 = 3
         assert_eq!(occ.len(), 6);
         assert_eq!(
-            occ.iter()
-                .filter(|o| o.schedule.title == "Standup")
-                .count(),
+            occ.iter().filter(|o| o.schedule.title == "Standup").count(),
             3
         );
         assert_eq!(

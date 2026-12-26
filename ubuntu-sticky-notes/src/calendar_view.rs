@@ -302,14 +302,16 @@ impl CalendarView {
             }
             let text = entry.text().to_string();
             let weak_inner = Rc::downgrade(&v);
-            let source_id =
-                glib::timeout_add_local_once(Duration::from_millis(SEARCH_DEBOUNCE_MS), move || {
+            let source_id = glib::timeout_add_local_once(
+                Duration::from_millis(SEARCH_DEBOUNCE_MS),
+                move || {
                     if let Some(inner) = weak_inner.upgrade() {
                         inner.search_timer.borrow_mut().take();
                         *inner.search_query.borrow_mut() = text;
                         inner.render_agenda();
                     }
-                });
+                },
+            );
             *v.search_timer.borrow_mut() = Some(source_id);
         });
 
@@ -407,14 +409,12 @@ impl CalendarView {
                     occurrences.iter().filter(|o| !o.is_all_day).collect();
 
                 if !all_day.is_empty() {
-                    let lbl = gtk4::Label::builder()
-                        .label("ALL DAY")
-                        .xalign(0.0)
-                        .build();
+                    let lbl = gtk4::Label::builder().label("ALL DAY").xalign(0.0).build();
                     lbl.add_css_class("calendar-group-header");
                     self.list_box.append(&lbl);
                     for occ in all_day {
-                        self.list_box.append(&self.build_schedule_row(occ, now_date, now_time));
+                        self.list_box
+                            .append(&self.build_schedule_row(occ, now_date, now_time));
                     }
                 }
                 for occ in timed {
@@ -482,10 +482,7 @@ impl CalendarView {
             .build();
 
         let status = occ.status_badge(now_date, now_time);
-        let accent = gtk4::Box::builder()
-            .width_request(3)
-            .vexpand(true)
-            .build();
+        let accent = gtk4::Box::builder().width_request(3).vexpand(true).build();
         accent.add_css_class("calendar-accent-bar");
         if occ.is_all_day {
             accent.add_css_class("calendar-accent-allday");
@@ -616,10 +613,10 @@ pub fn show_schedule_form_dialog(
 ) {
     let is_editing = existing.is_some();
     let (_, now_time, local_tz) = current_local_datetime();
-    let default_start_time = CivilTime::new((now_time.hour + 1).min(23), 0)
-        .unwrap_or(CivilTime { hour: 9, minute: 0 });
-    let default_end_time = CivilTime::new((default_start_time.hour + 1).min(23), 0)
-        .unwrap_or(CivilTime {
+    let default_start_time =
+        CivilTime::new((now_time.hour + 1).min(23), 0).unwrap_or(CivilTime { hour: 9, minute: 0 });
+    let default_end_time =
+        CivilTime::new((default_start_time.hour + 1).min(23), 0).unwrap_or(CivilTime {
             hour: 10,
             minute: 0,
         });
