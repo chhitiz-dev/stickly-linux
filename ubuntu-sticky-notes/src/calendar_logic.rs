@@ -233,10 +233,8 @@ pub fn current_local_datetime() -> (CivilDate, CivilTime, String) {
                 month: 1,
                 day: 1,
             });
-        let time = CivilTime::new(now.hour() as u8, now.minute() as u8).unwrap_or(CivilTime {
-            hour: 9,
-            minute: 0,
-        });
+        let time = CivilTime::new(now.hour() as u8, now.minute() as u8)
+            .unwrap_or(CivilTime { hour: 9, minute: 0 });
         (date, time, tz)
     } else {
         (
@@ -616,8 +614,8 @@ pub fn expand_schedules_in_range(
         let Some((base_start, start_time)) = split_datetime(&schedule.start_datetime) else {
             continue;
         };
-        let (base_end, end_time) = split_datetime(&schedule.end_datetime)
-            .unwrap_or((base_start, start_time));
+        let (base_end, end_time) =
+            split_datetime(&schedule.end_datetime).unwrap_or((base_start, start_time));
         let duration_days = (base_end.to_epoch_days() - base_start.to_epoch_days()).max(0);
         let rule = schedule
             .recurrence_rule
@@ -678,7 +676,12 @@ pub fn expand_schedules_in_range(
                 let tb = b.start_time.map(CivilTime::total_minutes).unwrap_or(0);
                 ta.cmp(&tb)
             })
-            .then_with(|| a.schedule.title.to_lowercase().cmp(&b.schedule.title.to_lowercase()))
+            .then_with(|| {
+                a.schedule
+                    .title
+                    .to_lowercase()
+                    .cmp(&b.schedule.title.to_lowercase())
+            })
     });
 
     out

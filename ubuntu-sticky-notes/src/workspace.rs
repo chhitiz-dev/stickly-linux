@@ -1018,7 +1018,10 @@ impl WorkspaceWindow {
 
         if notes.is_empty() {
             let msg = if archived {
-                format!("No archived {}", self.active_page.get().title().to_lowercase())
+                format!(
+                    "No archived {}",
+                    self.active_page.get().title().to_lowercase()
+                )
             } else {
                 format!("No {} yet", self.active_page.get().title().to_lowercase())
             };
@@ -1402,9 +1405,15 @@ fn build_scheduled_page() -> (
         .spacing(2)
         .hexpand(true)
         .build();
-    let heading = gtk4::Label::builder().label("Scheduled").xalign(0.0).build();
+    let heading = gtk4::Label::builder()
+        .label("Scheduled")
+        .xalign(0.0)
+        .build();
     heading.add_css_class("workspace-header");
-    let count_lbl = gtk4::Label::builder().label("0 schedules").xalign(0.0).build();
+    let count_lbl = gtk4::Label::builder()
+        .label("0 schedules")
+        .xalign(0.0)
+        .build();
     count_lbl.add_css_class("settings-hint");
     titles.append(&heading);
     titles.append(&count_lbl);
@@ -1527,9 +1536,7 @@ fn build_calendar_day_page(
         .vexpand(true)
         .build();
 
-    let cal_widget = gtk4::Calendar::builder()
-        .valign(gtk4::Align::Start)
-        .build();
+    let cal_widget = gtk4::Calendar::builder().valign(gtk4::Align::Start).build();
     cal_widget.add_css_class("workspace-calendar");
 
     let list_box = gtk4::Box::builder()
@@ -1597,7 +1604,10 @@ fn build_notes_page() -> (
         .spacing(2)
         .hexpand(true)
         .build();
-    let heading = gtk4::Label::builder().label("Text Notes").xalign(0.0).build();
+    let heading = gtk4::Label::builder()
+        .label("Text Notes")
+        .xalign(0.0)
+        .build();
     heading.add_css_class("workspace-header");
     let count_lbl = gtk4::Label::builder().label("0 notes").xalign(0.0).build();
     count_lbl.add_css_class("settings-hint");
