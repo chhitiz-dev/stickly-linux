@@ -15,8 +15,8 @@ Please open an issue before adding new dependencies or large UI changes.
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential pkg-config libgtk-4-dev dpkg-dev desktop-file-utils
-git clone https://github.com/stickly-linux/stickly-linux.git
+sudo apt install -y build-essential pkg-config libgtk-4-dev libdbus-1-dev dpkg-dev desktop-file-utils
+git clone https://github.com/chhitiz-dev/stickly-linux.git
 cd stickly-linux
 ```
 

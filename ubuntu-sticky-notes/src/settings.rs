@@ -137,8 +137,7 @@ pub fn show_settings_window(
         .spacing(6)
         .build();
 
-    let checkmarks: Rc<RefCell<Vec<(NoteColor, gtk4::Image)>>> =
-        Rc::new(RefCell::new(Vec::new()));
+    let checkmarks: Rc<RefCell<Vec<(NoteColor, gtk4::Image)>>> = Rc::new(RefCell::new(Vec::new()));
     let state: Rc<RefCell<AppSettings>> = Rc::new(RefCell::new(current));
 
     for color in NoteColor::ALL {

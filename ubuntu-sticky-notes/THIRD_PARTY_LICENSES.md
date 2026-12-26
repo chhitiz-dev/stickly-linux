@@ -25,6 +25,7 @@ Stickly links against and bundles the following open-source libraries, all of wh
 | :--- | :--- | :--- | :--- |
 | GTK 4 | `libgtk-4-1` (>= 4.10) | LGPL-2.1-or-later | Native Linux UI toolkit |
 | GLib / GIO / Pango / GDK | `libglib2.0-0`, `libpango-1.0-0` | LGPL-2.1-or-later | Event loop, XDG dirs, text layout |
+| D-Bus | `libdbus-1-3` | AFL-2.1 OR GPL-2.0-or-later | StatusNotifierItem tray IPC (`ksni`) |
 | GNU C Library | `libc6` | LGPL-2.1-or-later | Standard C runtime |
 
 ## Attribution & Compliance Notes

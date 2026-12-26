@@ -1,7 +1,5 @@
 use crate::database::{Database, DbError};
-use crate::models::{
-    now_unix_secs, AppSettings, ChecklistItem, Note, NoteType, NoteWithItems,
-};
+use crate::models::{now_unix_secs, AppSettings, ChecklistItem, Note, NoteType, NoteWithItems};
 use crate::note_window::NoteWindow;
 use crate::settings;
 use gtk4::gio;
@@ -423,9 +421,7 @@ impl NoteManager {
             .build();
         new_text_btn.add_css_class("quick-create-btn");
 
-        let new_list_btn = gtk4::Button::builder()
-            .label("New List")
-            .build();
+        let new_list_btn = gtk4::Button::builder().label("New List").build();
         new_list_btn.add_css_class("quick-create-btn");
 
         quick_bar.append(&new_text_btn);
@@ -639,12 +635,7 @@ impl NoteManager {
         header.append(&card_menu_btn);
 
         let preview_text = match note.note_type {
-            NoteType::Text => note
-                .content
-                .lines()
-                .take(4)
-                .collect::<Vec<_>>()
-                .join("\n"),
+            NoteType::Text => note.content.lines().take(4).collect::<Vec<_>>().join("\n"),
             NoteType::Checklist => entry
                 .items
                 .iter()

@@ -93,8 +93,7 @@ impl Database {
     }
 
     fn migrate(conn: &mut Connection) -> Result<(), DbError> {
-        let current_version: i32 =
-            conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+        let current_version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
 
         if current_version >= LATEST_SCHEMA_VERSION {
             return Ok(());
@@ -618,8 +617,7 @@ impl Database {
 
     fn row_to_note(row: &rusqlite::Row<'_>) -> rusqlite::Result<Note> {
         let formatting_json: String = row.get(3)?;
-        let formatting: Vec<TextSpan> =
-            serde_json::from_str(&formatting_json).unwrap_or_default();
+        let formatting: Vec<TextSpan> = serde_json::from_str(&formatting_json).unwrap_or_default();
         let note_type_str: String = row.get(4)?;
         let color_str: String = row.get(5)?;
 
@@ -689,9 +687,7 @@ mod tests {
         assert_eq!(loaded.note.formatting.len(), 1);
         assert!(loaded.note.is_pinned);
 
-        let search_hits = db
-            .list_notes(false, Some("gtk4"))
-            .expect("search notes");
+        let search_hits = db.list_notes(false, Some("gtk4")).expect("search notes");
         assert_eq!(search_hits.len(), 1);
     }
 

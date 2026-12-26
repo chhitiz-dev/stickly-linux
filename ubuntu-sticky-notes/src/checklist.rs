@@ -401,7 +401,9 @@ impl ChecklistView {
 }
 
 /// Splits checklist items into `(pending, completed)` while preserving original `(position, created_at)` order in both groups.
-pub fn partition_and_sort_items(items: &[ChecklistItem]) -> (Vec<ChecklistItem>, Vec<ChecklistItem>) {
+pub fn partition_and_sort_items(
+    items: &[ChecklistItem],
+) -> (Vec<ChecklistItem>, Vec<ChecklistItem>) {
     let (mut pending, mut completed): (Vec<ChecklistItem>, Vec<ChecklistItem>) =
         items.iter().cloned().partition(|item| !item.is_checked);
     pending.sort_by_key(|i| (i.position, i.created_at));
@@ -495,7 +497,10 @@ mod tests {
         items[0].is_checked = true;
         items[2].is_checked = true;
         let (pending, completed) = partition_and_sort_items(&items);
-        assert_eq!(pending.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), vec!["Second"]);
+        assert_eq!(
+            pending.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+            vec!["Second"]
+        );
         assert_eq!(
             completed.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
             vec!["First", "Third"]
@@ -508,7 +513,13 @@ mod tests {
             pending2.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
             vec!["First", "Second"]
         );
-        assert_eq!(completed2.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), vec!["Third"]);
+        assert_eq!(
+            completed2
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Third"]
+        );
     }
 
     #[test]
@@ -521,7 +532,10 @@ mod tests {
         let b_id = items[1].id.clone();
         assert!(reorder_pending_item(&mut items, &b_id, -1));
         let (pending, _) = partition_and_sort_items(&items);
-        assert_eq!(pending.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), vec!["B", "A"]);
+        assert_eq!(
+            pending.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
+            vec!["B", "A"]
+        );
 
         let new_id = insert_blank_item_after(&mut items, note_id, &b_id);
         let (pending_after, _) = partition_and_sort_items(&items);

@@ -1,7 +1,5 @@
 use crate::checklist::ChecklistView;
-use crate::models::{
-    now_unix_secs, ChecklistItem, FormatTag, Note, NoteColor, NoteType, TextSpan,
-};
+use crate::models::{now_unix_secs, ChecklistItem, FormatTag, Note, NoteColor, NoteType, TextSpan};
 use crate::note_manager::NoteManager;
 use crate::x11_window::{self, BackendCapabilities};
 use gtk4::gdk;

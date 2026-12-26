@@ -43,7 +43,7 @@ Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}
-Depends: libgtk-4-1 (>= 4.10), libc6
+Depends: libgtk-4-1 (>= 4.10), libdbus-1-3, libc6
 Recommends: gnome-shell-extension-appindicator
 Maintainer: Stickly Contributors
 Description: Lightweight native Ubuntu sticky notes application

@@ -35,7 +35,7 @@ Built natively with **Rust**, **GTK4**, and **SQLite**, Stickly behaves like tra
 
 Normal Ubuntu users do **not** need Rust, Cargo, or developer tools:
 
-1. Download `stickly_<version>_amd64.deb` from the [**GitHub Releases**](../../releases) page.
+1. Download `stickly_<version>_amd64.deb` from the [**GitHub Releases**](https://github.com/chhitiz-dev/stickly-linux/releases) page.
 2. Double-click the `.deb` file to install with **App Center / Software Install**, or install from a terminal:
    ```bash
    sudo apt update
@@ -47,7 +47,7 @@ The `.deb` package installs `/usr/bin/stickly`, the desktop entry (`/usr/share/a
 
 ### Option 2: AppImage
 
-1. Download `Stickly-<version>-x86_64.AppImage` from [**GitHub Releases**](../../releases).
+1. Download `Stickly-<version>-x86_64.AppImage` from [**GitHub Releases**](https://github.com/chhitiz-dev/stickly-linux/releases).
 2. Make it executable and run it:
    ```bash
    chmod +x Stickly-0.1.0-x86_64.AppImage
@@ -64,7 +64,7 @@ The `.deb` package installs `/usr/bin/stickly`, the desktop entry (`/usr/share/a
 | **Operating System** | **Ubuntu 24.04 LTS** (primary target; requires GTK ≥ 4.10) and newer derivatives |
 | **Ubuntu 22.04 LTS note** | Ubuntu 22.04 ships GTK 4.6 (`libgtk-4-1 4.6.x`), which is older than Stickly's GTK 4.10 baseline (`GtkAlertDialog` / `GtkFileDialog`) and is **not** targeted by the default `.deb` |
 | **Architectures** | `x86_64` (`amd64`) prebuilt `.deb` and `.AppImage`; `arm64` supported when built from source via `build-deb.sh` |
-| **Runtime Dependencies** | `libgtk-4-1 (>= 4.10)`, `libc6` (resolved automatically by `apt` during `.deb` install) |
+| **Runtime Dependencies** | `libgtk-4-1 (>= 4.10)`, `libdbus-1-3`, `libc6` (resolved automatically by `apt` during `.deb` install) |
 | **Recommended** | `gnome-shell-extension-appindicator` (enabled by default on Ubuntu Desktop for system tray support) |
 
 ---
@@ -75,13 +75,13 @@ The `.deb` package installs `/usr/bin/stickly`, the desktop entry (`/usr/share/a
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential pkg-config libgtk-4-dev dpkg-dev desktop-file-utils
+sudo apt install -y build-essential pkg-config libgtk-4-dev libdbus-1-dev dpkg-dev desktop-file-utils
 ```
 
 ### Build, Test & Run
 
 ```bash
-git clone https://github.com/stickly-linux/stickly-linux.git
+git clone https://github.com/chhitiz-dev/stickly-linux.git
 cd stickly-linux
 cargo test
 cargo run

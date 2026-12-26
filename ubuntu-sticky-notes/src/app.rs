@@ -17,9 +17,7 @@ pub struct SticklyApp {
 
 impl SticklyApp {
     pub fn new(is_autostart: bool) -> Self {
-        let gtk_app = gtk4::Application::builder()
-            .application_id(APP_ID)
-            .build();
+        let gtk_app = gtk4::Application::builder().application_id(APP_ID).build();
 
         let manager_slot: Rc<RefCell<Option<Rc<NoteManager>>>> = Rc::new(RefCell::new(None));
         let tray_slot: Rc<RefCell<Option<TrayController>>> = Rc::new(RefCell::new(None));
@@ -41,8 +39,8 @@ impl SticklyApp {
                 return;
             }
 
-            let start_instant = std::env::var_os("STICKLY_MEASURE_STARTUP")
-                .map(|_| std::time::Instant::now());
+            let start_instant =
+                std::env::var_os("STICKLY_MEASURE_STARTUP").map(|_| std::time::Instant::now());
 
             let db = match Database::open_default() {
                 Ok(db) => db,
@@ -66,7 +64,10 @@ impl SticklyApp {
 
             if let Some(t0) = start_instant {
                 glib::idle_add_local_once(move || {
-                    println!("STICKLY_STARTUP_MS={:.2}", t0.elapsed().as_secs_f64() * 1000.0);
+                    println!(
+                        "STICKLY_STARTUP_MS={:.2}",
+                        t0.elapsed().as_secs_f64() * 1000.0
+                    );
                 });
             }
         });
