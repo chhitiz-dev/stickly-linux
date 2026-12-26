@@ -1,5 +1,7 @@
 use crate::database::{Database, DbError};
-use crate::models::{now_unix_secs, AppSettings, ChecklistItem, Note, NoteType, NoteWithItems};
+use crate::models::{
+    now_unix_secs, AppSettings, ChecklistItem, ListStyle, Note, NoteType, NoteWithItems,
+};
 use crate::note_window::NoteWindow;
 use crate::settings;
 use gtk4::gio;
@@ -54,48 +56,75 @@ impl NoteManager {
     }
 
     /// Called once on initial application launch to restore open notes according to startup settings.
+    /// Runs independently from XDG autostart registration.
     pub fn restore_on_startup(self: &Rc<Self>, is_autostart: bool) {
-        let settings = self.cached_settings.borrow().clone();
+        let st = self.cached_settings.borrow().clone();
+        settings::log_startup(&format!(
+            "Restoring startup state (autostart={is_autostart}, \
+             restore_open_notes={}, show_notes_automatically={}, start_minimized={})",
+            st.restore_open_notes, st.show_notes_automatically, st.start_minimized
+        ));
+
+        // Keep an application hold guard so hiding/closing notes leaves Stickly in the tray.
+        self.ensure_tray_hold();
 
         if is_autostart {
-            if settings.show_notes_automatically && settings.restore_open_notes {
-                if let Ok(open_notes) = self.db.borrow().list_open_notes() {
-                    if !open_notes.is_empty() {
+            if st.show_notes_automatically && st.restore_open_notes {
+                match self.db.borrow().list_open_notes() {
+                    Ok(open_notes) if !open_notes.is_empty() => {
+                        settings::log_startup(&format!(
+                            "Autostart restoring {} open note(s) (start_minimized={})",
+                            open_notes.len(),
+                            st.start_minimized
+                        ));
                         for entry in open_notes {
                             self.spawn_note_window_with_options(
                                 entry.note,
                                 entry.items,
-                                settings.start_minimized,
+                                st.start_minimized,
                             );
                         }
-                        return;
+                    }
+                    Ok(_) => {
+                        settings::log_startup("Autostart complete: no previously open notes");
+                    }
+                    Err(err) => {
+                        settings::log_startup(&format!(
+                            "Autostart error loading open notes: {err}"
+                        ));
                     }
                 }
-            }
-
-            // On login autostart, remain lightweight in the system tray without popping up a dashboard
-            if self.tray_hold_guard.borrow().is_none() {
-                *self.tray_hold_guard.borrow_mut() = Some(self.app.hold());
+            } else {
+                settings::log_startup("Autostart staying hidden in system tray per settings");
             }
             return;
         }
 
         // Manual launch from Ubuntu Application Menu or terminal
-        if settings.restore_open_notes {
-            if let Ok(open_notes) = self.db.borrow().list_open_notes() {
-                if !open_notes.is_empty() {
-                    if settings.show_notes_automatically {
+        if st.restore_open_notes {
+            match self.db.borrow().list_open_notes() {
+                Ok(open_notes) if !open_notes.is_empty() => {
+                    if st.show_notes_automatically {
+                        settings::log_startup(&format!(
+                            "Manual launch restoring {} open note(s) (start_minimized={})",
+                            open_notes.len(),
+                            st.start_minimized
+                        ));
                         for entry in open_notes {
                             self.spawn_note_window_with_options(
                                 entry.note,
                                 entry.items,
-                                settings.start_minimized,
+                                st.start_minimized,
                             );
                         }
                     } else {
                         self.show_manager_window();
                     }
                     return;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    settings::log_startup(&format!("Error loading open notes: {err}"));
                 }
             }
         }
@@ -114,7 +143,6 @@ impl NoteManager {
     }
 
     pub fn show_all_notes(self: &Rc<Self>) {
-        self.tray_hold_guard.borrow_mut().take();
         let windows: Vec<Rc<NoteWindow>> = self.open_windows.borrow().values().cloned().collect();
         if windows.is_empty() {
             if self.cached_settings.borrow().restore_open_notes {
@@ -137,9 +165,7 @@ impl NoteManager {
     }
 
     pub fn hide_all_notes(&self) {
-        if self.tray_hold_guard.borrow().is_none() {
-            *self.tray_hold_guard.borrow_mut() = Some(self.app.hold());
-        }
+        self.ensure_tray_hold();
         for win in self.open_windows.borrow().values() {
             win.window().set_visible(false);
         }
@@ -154,9 +180,16 @@ impl NoteManager {
 
     pub fn update_settings(&self, new_settings: AppSettings) {
         if let Err(err) = self.db.borrow_mut().save_settings(&new_settings) {
-            eprintln!("Failed to save settings: {err}");
+            settings::log_startup(&format!("Failed to save settings: {err}"));
         }
         *self.cached_settings.borrow_mut() = new_settings;
+    }
+
+    pub fn update_list_style(self: &Rc<Self>, note_id: &str, style: ListStyle) {
+        if let Some(win) = self.open_windows.borrow().get(note_id) {
+            win.set_list_style_in_memory(style);
+        }
+        self.mark_dirty(note_id);
     }
 
     pub fn export_backup(&self, path: &Path) -> Result<(), DbError> {
@@ -193,11 +226,84 @@ impl NoteManager {
 
         let note = Note::new(note_type, default_color);
         if let Err(err) = self.db.borrow_mut().create_note(&note) {
-            eprintln!("Failed to create note in SQLite: {err}");
+            settings::log_startup(&format!("Failed to create note in SQLite: {err}"));
             return;
         }
 
         self.spawn_note_window(note, Vec::new());
+        self.refresh_manager_if_open();
+    }
+
+    /// Converts an open note between Text, List, and Checklist without losing content.
+    pub fn convert_note_type(self: &Rc<Self>, note_id: &str, target: NoteType) {
+        self.cancel_timer(note_id);
+        self.dirty_ids.borrow_mut().remove(note_id);
+
+        let win_opt = self.open_windows.borrow_mut().remove(note_id);
+        let Some(old_win) = win_opt else {
+            return;
+        };
+
+        let (mut note, existing_items) = old_win.snapshot_note();
+        if note.note_type == target {
+            self.open_windows.borrow_mut().insert(note_id.to_string(), old_win);
+            return;
+        }
+
+        let new_items: Vec<ChecklistItem> = match (note.note_type, target) {
+            (NoteType::Text, NoteType::List | NoteType::Checklist) => {
+                let converted = note
+                    .content
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .enumerate()
+                    .map(|(idx, line)| ChecklistItem::new(&note.id, line.trim(), idx as i32))
+                    .collect();
+                note.content.clear();
+                note.formatting.clear();
+                converted
+            }
+            (NoteType::List, NoteType::Checklist) => existing_items.unwrap_or_default(),
+            (NoteType::Checklist, NoteType::List) => existing_items
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .map(|(idx, mut item)| {
+                    item.is_checked = false;
+                    item.position = idx as i32;
+                    item.original_position = idx as i32;
+                    item.updated_at = now_unix_secs();
+                    item
+                })
+                .collect(),
+            (NoteType::List | NoteType::Checklist, NoteType::Text) => {
+                let mut items = existing_items.unwrap_or_default();
+                items.sort_by_key(|i| {
+                    (i.is_checked, i.position, i.original_position, i.created_at)
+                });
+                let lines: Vec<String> = items
+                    .into_iter()
+                    .map(|item| {
+                        if item.is_checked {
+                            format!("[x] {}", item.text)
+                        } else {
+                            item.text
+                        }
+                    })
+                    .collect();
+                note.content = lines.join("\n");
+                note.formatting.clear();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        };
+
+        note.note_type = target;
+        note.updated_at = now_unix_secs();
+        self.persist_immediately(&note, Some(&new_items));
+
+        old_win.window().destroy();
+        self.spawn_note_window(note, new_items);
         self.refresh_manager_if_open();
     }
 
@@ -211,7 +317,7 @@ impl NoteManager {
             Ok(Some(entry)) => entry,
             Ok(None) => return,
             Err(err) => {
-                eprintln!("Failed to load note {note_id}: {err}");
+                settings::log_startup(&format!("Failed to load note {note_id}: {err}"));
                 return;
             }
         };
@@ -223,7 +329,7 @@ impl NoteManager {
         note.updated_at = now_unix_secs();
 
         if let Err(err) = self.db.borrow_mut().save_note(&note) {
-            eprintln!("Failed to mark note open: {err}");
+            settings::log_startup(&format!("Failed to mark note open: {err}"));
         }
 
         self.spawn_note_window(note, loaded.items);
@@ -231,7 +337,6 @@ impl NoteManager {
     }
 
     /// Marks a note dirty and schedules a single debounced snapshot + SQLite write.
-    /// Avoids cloning note content or checklist vectors on every keystroke.
     pub fn mark_dirty(self: &Rc<Self>, note_id: &str) {
         self.dirty_ids.borrow_mut().insert(note_id.to_string());
 
@@ -254,7 +359,7 @@ impl NoteManager {
             .insert(note_id.to_string(), source_id);
     }
 
-    /// Closes the floating note window without deleting it; note stays saved in SQLite.
+    /// Closes the floating note window without deleting it; Stickly stays running in the tray.
     pub fn hide_note(self: &Rc<Self>, note_id: &str) {
         self.cancel_timer(note_id);
         self.dirty_ids.borrow_mut().remove(note_id);
@@ -272,8 +377,8 @@ impl NoteManager {
             let _ = self.db.borrow_mut().save_note(&loaded.note);
         }
 
+        self.ensure_tray_hold();
         self.refresh_manager_if_open();
-        self.ensure_reachable();
     }
 
     pub fn set_archived(self: &Rc<Self>, note_id: &str, archived: bool) {
@@ -302,8 +407,8 @@ impl NoteManager {
             let _ = self.db.borrow_mut().save_note(&loaded.note);
         }
 
+        self.ensure_tray_hold();
         self.refresh_manager_if_open();
-        self.ensure_reachable();
     }
 
     pub fn delete_note(self: &Rc<Self>, note_id: &str) {
@@ -315,19 +420,16 @@ impl NoteManager {
         }
 
         if let Err(err) = self.db.borrow_mut().delete_note(note_id) {
-            eprintln!("Failed to delete note {note_id}: {err}");
+            settings::log_startup(&format!("Failed to delete note {note_id}: {err}"));
         }
 
+        self.ensure_tray_hold();
         self.refresh_manager_if_open();
-        self.ensure_reachable();
     }
 
-    fn ensure_reachable(self: &Rc<Self>) {
-        if !self.is_shutting_down()
-            && self.open_windows.borrow().is_empty()
-            && self.manager_ui.borrow().is_none()
-        {
-            self.show_manager_window();
+    fn ensure_tray_hold(&self) {
+        if !self.is_shutting_down() && self.tray_hold_guard.borrow().is_none() {
+            *self.tray_hold_guard.borrow_mut() = Some(self.app.hold());
         }
     }
 
@@ -356,13 +458,13 @@ impl NoteManager {
         }
 
         if let Err(err) = self.db.borrow_mut().save_notes_batch(&batch) {
-            eprintln!("Failed to flush open notes on shutdown: {err}");
+            settings::log_startup(&format!("Failed to flush open notes on shutdown: {err}"));
         }
         self.tray_hold_guard.borrow_mut().take();
     }
 
     pub fn show_manager_window(self: &Rc<Self>) {
-        self.tray_hold_guard.borrow_mut().take();
+        self.ensure_tray_hold();
         if let Some(ui) = self.manager_ui.borrow().as_ref() {
             ui.window.set_visible(true);
             ui.window.present();
@@ -373,10 +475,10 @@ impl NoteManager {
         let window = gtk4::ApplicationWindow::builder()
             .application(&self.app)
             .title("Stickly")
-            .default_width(680)
-            .default_height(500)
+            .default_width(700)
+            .default_height(510)
             .build();
-        window.set_size_request(420, 340);
+        window.set_size_request(440, 340);
 
         let header = gtk4::HeaderBar::new();
         let search_entry = gtk4::SearchEntry::builder()
@@ -410,22 +512,34 @@ impl NoteManager {
             .margin_end(14)
             .build();
 
+        // Compact 3-type creation bar
         let quick_bar = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(8)
             .build();
 
-        let new_text_btn = gtk4::Button::builder()
-            .label("Take a note...")
-            .hexpand(true)
-            .build();
-        new_text_btn.add_css_class("quick-create-btn");
-
-        let new_list_btn = gtk4::Button::builder().label("New List").build();
-        new_list_btn.add_css_class("quick-create-btn");
+        let new_text_btn = build_create_button(
+            "document-edit-symbolic",
+            "Text Note",
+            "New Text Note (Ctrl+N)",
+            true,
+        );
+        let new_list_btn = build_create_button(
+            "view-list-symbolic",
+            "List Note",
+            "New List Note (Ctrl+Shift+L)",
+            false,
+        );
+        let new_checklist_btn = build_create_button(
+            "checkbox-checked-symbolic",
+            "Checklist",
+            "New Checklist Note (Ctrl+Shift+N)",
+            false,
+        );
 
         quick_bar.append(&new_text_btn);
         quick_bar.append(&new_list_btn);
+        quick_bar.append(&new_checklist_btn);
 
         let stack = gtk4::Stack::new();
         stack.set_transition_type(gtk4::StackTransitionType::None);
@@ -470,6 +584,13 @@ impl NoteManager {
 
         let weak_mgr = Rc::downgrade(self);
         new_list_btn.connect_clicked(move |_| {
+            if let Some(mgr) = weak_mgr.upgrade() {
+                mgr.create_note(NoteType::List);
+            }
+        });
+
+        let weak_mgr = Rc::downgrade(self);
+        new_checklist_btn.connect_clicked(move |_| {
             if let Some(mgr) = weak_mgr.upgrade() {
                 mgr.create_note(NoteType::Checklist);
             }
@@ -577,6 +698,7 @@ impl NoteManager {
         let title_text = if note.title.trim().is_empty() {
             match note.note_type {
                 NoteType::Text => "Untitled note",
+                NoteType::List => "List note",
                 NoteType::Checklist => "Checklist",
             }
         } else {
@@ -636,6 +758,17 @@ impl NoteManager {
 
         let preview_text = match note.note_type {
             NoteType::Text => note.content.lines().take(4).collect::<Vec<_>>().join("\n"),
+            NoteType::List => entry
+                .items
+                .iter()
+                .take(4)
+                .enumerate()
+                .map(|(idx, i)| match note.list_style {
+                    ListStyle::Bullet => format!("• {}", i.text),
+                    ListStyle::Numbered => format!("{}. {}", idx + 1, i.text),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             NoteType::Checklist => entry
                 .items
                 .iter()
@@ -662,8 +795,15 @@ impl NoteManager {
             .build();
         preview_label.add_css_class("note-card-preview");
 
+        let type_label = gtk4::Label::builder()
+            .label(note.note_type.display_name())
+            .xalign(0.0)
+            .build();
+        type_label.add_css_class("note-card-type");
+
         card.append(&header);
         card.append(&preview_label);
+        card.append(&type_label);
 
         // Clicking card body opens/focuses the floating sticky note
         let click = gtk4::GestureClick::new();
@@ -761,7 +901,24 @@ impl NoteManager {
 
     fn persist_immediately(&self, note: &Note, items: Option<&[ChecklistItem]>) {
         if let Err(err) = self.db.borrow_mut().save_note_with_items(note, items) {
-            eprintln!("Failed to save note {}: {err}", note.id);
+            settings::log_startup(&format!("Failed to save note {}: {err}", note.id));
         }
     }
+}
+
+fn build_create_button(icon_name: &str, label: &str, tooltip: &str, expand: bool) -> gtk4::Button {
+    let row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk4::Align::Center)
+        .build();
+    row.append(&gtk4::Image::from_icon_name(icon_name));
+    row.append(&gtk4::Label::new(Some(label)));
+    let btn = gtk4::Button::builder()
+        .child(&row)
+        .tooltip_text(tooltip)
+        .hexpand(expand)
+        .build();
+    btn.add_css_class("quick-create-btn");
+    btn
 }

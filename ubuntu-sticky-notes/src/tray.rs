@@ -5,6 +5,7 @@ use ksni::{Icon, MenuItem, Tray, TrayService};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     NewTextNote,
+    NewListNote,
     NewChecklistNote,
     ShowAllNotes,
     HideAllNotes,
@@ -46,6 +47,14 @@ impl Tray for SticklyTray {
                 label: "New Text Note".into(),
                 activate: Box::new(|this: &mut Self| {
                     let _ = this.tx.try_send(TrayAction::NewTextNote);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "New List Note".into(),
+                activate: Box::new(|this: &mut Self| {
+                    let _ = this.tx.try_send(TrayAction::NewListNote);
                 }),
                 ..Default::default()
             }

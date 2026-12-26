@@ -19,6 +19,11 @@ fn main() -> glib::ExitCode {
         .filter(|arg| arg != "--autostart")
         .collect();
 
+    settings::log_startup(&format!(
+        "Stickly starting (autostart={is_autostart}, exe={:?})",
+        std::env::current_exe().ok()
+    ));
+
     let app = SticklyApp::new(is_autostart);
     app.run_with_args(&gtk_args)
 }

@@ -20,11 +20,13 @@ Built natively with **Rust**, **GTK4**, and **SQLite**, Stickly behaves like tra
 
 - **Physical Sticky-Note Windows**: Small, borderless, rounded, resizable windows draggable anywhere on the desktop (`GtkWindowHandle`).
 - **Six Pastel Colours**: Yellow, Blue, Green, Pink, Purple, and White.
-- **Two Note Types**:
-  - **Normal Text Notes**: Clean writing surface with optional title, debounced auto-save, and standard keyboard shortcuts (`Ctrl+B` Bold, `Ctrl+I` Italic, `Ctrl+U` Underline, `Ctrl+Z` Undo, `Ctrl+Y` Redo, `Ctrl+A`, `Ctrl+C`, `Ctrl+V`).
-  - **Checklist Notes**: Line-by-line items with checkboxes, inline editing, item deletion, up/down (`Alt+Up`/`Alt+Down`) reordering, automatic movement of checked items to the bottom, and unticking back to original pending order.
-- **Window Management & Restoration**: Pin/unpin, minimize/restore, hide from desktop without deleting, archive/restore, delete with confirmation, and automatic restoration of previously open notes on restart.
-- **Desktop Integration**: Ubuntu Application Menu launcher, `StatusNotifierItem` system tray menu, optional launch at Ubuntu login (`~/.config/autostart/`), and local JSON backup export/restore.
+- **Three Note Types (with lossless conversion)**:
+  - **Normal Text Notes**: Clean writing surface with optional title, auto-revealing formatting toolbar (`H1`, `H2`, `B`, `I`, `U`, `Link`), standard shortcuts (`Ctrl+Alt+1`/`2`, `Ctrl+B`, `Ctrl+I`, `Ctrl+U`, `Ctrl+K`, `Ctrl+Z`, `Ctrl+Y`, `Ctrl+A`, `Ctrl+C`, `Ctrl+V`), safe hyperlink validation/auto-linking (`Ctrl+Click` to open), high-contrast cursor & selection across all themes, and debounced auto-save.
+  - **List Notes**: Bullet or numbered lists without checkboxes, keyboard navigation (`Up`/`Down`, `Enter`, `Backspace`/`Delete` on empty item), inline editing, and `Alt+Up`/`Alt+Down` reordering.
+  - **Checklist Notes**: Line-by-line items with checkboxes, inline editing, item deletion, `Alt+Up`/`Alt+Down` reordering (preserving focus), automatic bottom grouping of completed items, and unticking back to original pending order (`original_position`).
+- **Quick Creation & Conversion**: 3-type creation bar in Notes Manager, tray menu actions (`Ctrl+Shift+L` for new List Note), and in-place conversion between all three types with confirmation dialogs when formatting or checked states change.
+- **Window Management & Restoration**: Pin/unpin, minimize/restore, hide from desktop without deleting (stays alive in the tray), archive/restore, delete with confirmation, and automatic restoration of previously open notes on restart.
+- **Desktop Integration**: Ubuntu Application Menu launcher, `StatusNotifierItem` system tray menu, hardened launch at Ubuntu login (`~/.config/autostart/` with self-repair and `~/.local/share/stickly/startup.log`), and local JSON backup export/restore (v1 & v2 compatible).
 - **100% Local & Private**: All notes live locally in `$XDG_DATA_HOME/stickly/stickly.db` (`~/.local/share/stickly/stickly.db`). No accounts, telemetry, or cloud sync.
 
 ---
@@ -136,6 +138,8 @@ cargo build --release --features x11
   - If you run an **X11** session (`GDK_BACKEND=x11`) with a binary built using `--features x11`, global `(x, y)` restoration and in-app **Always on top** work automatically.
 - **System tray icon not visible**:
   - Ensure **Ubuntu AppIndicators** (`gnome-shell-extension-appindicator`) is enabled. Even without a tray icon, launching **Stickly** from the Ubuntu Application Menu activates the running instance and reveals your notes.
+- **Autostart diagnostics**:
+  - Check `~/.local/share/stickly/startup.log` (also shown in **Settings**) and `~/.config/autostart/io.github.stickly.desktop` if login launch or note restoration behaves unexpectedly.
 
 ---
 

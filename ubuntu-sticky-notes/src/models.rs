@@ -3,9 +3,9 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-pub const DEFAULT_NOTE_WIDTH: i32 = 260;
-pub const DEFAULT_NOTE_HEIGHT: i32 = 280;
-pub const CURRENT_BACKUP_SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_NOTE_WIDTH: i32 = 280;
+pub const DEFAULT_NOTE_HEIGHT: i32 = 290;
+pub const CURRENT_BACKUP_SCHEMA_VERSION: u32 = 2;
 
 /// Returns current Unix timestamp in seconds.
 pub fn now_unix_secs() -> i64 {
@@ -19,6 +19,7 @@ pub fn now_unix_secs() -> i64 {
 #[serde(rename_all = "lowercase")]
 pub enum NoteType {
     Text,
+    List,
     Checklist,
 }
 
@@ -26,12 +27,22 @@ impl NoteType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Text => "text",
+            Self::List => "list",
             Self::Checklist => "checklist",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Text => "Text Note",
+            Self::List => "List Note",
+            Self::Checklist => "Checklist",
         }
     }
 
     pub fn from_db(value: &str) -> Self {
         match value {
+            "list" => Self::List,
             "checklist" => Self::Checklist,
             _ => Self::Text,
         }
@@ -41,6 +52,37 @@ impl NoteType {
 impl fmt::Display for NoteType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ListStyle {
+    #[default]
+    Bullet,
+    Numbered,
+}
+
+impl ListStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Bullet => "bullet",
+            Self::Numbered => "numbered",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "numbered" => Self::Numbered,
+            _ => Self::Bullet,
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Bullet => Self::Numbered,
+            Self::Numbered => Self::Bullet,
+        }
     }
 }
 
@@ -122,30 +164,39 @@ impl NoteColor {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FormatTag {
+    H1,
+    H2,
     Bold,
     Italic,
     Underline,
+    Link,
 }
 
 impl FormatTag {
     pub fn gtk_tag_name(self) -> &'static str {
         match self {
+            Self::H1 => "h1",
+            Self::H2 => "h2",
             Self::Bold => "bold",
             Self::Italic => "italic",
             Self::Underline => "underline",
+            Self::Link => "link",
         }
     }
 }
 
 /// Character-offset formatting span mapped directly to GTK4 TextBuffer char offsets.
+/// `url` is only populated for `FormatTag::Link` and defaults to `None` for V1 backups.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextSpan {
     pub start: i32,
     pub end: i32,
     pub tag: FormatTag,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,8 +204,11 @@ pub struct Note {
     pub id: String,
     pub title: String,
     pub content: String,
+    #[serde(default)]
     pub formatting: Vec<TextSpan>,
     pub note_type: NoteType,
+    #[serde(default)]
+    pub list_style: ListStyle,
     pub color: NoteColor,
     pub pos_x: Option<i32>,
     pub pos_y: Option<i32>,
@@ -178,6 +232,7 @@ impl Note {
             content: String::new(),
             formatting: Vec::new(),
             note_type,
+            list_style: ListStyle::Bullet,
             color,
             pos_x: None,
             pos_y: None,
@@ -200,8 +255,11 @@ pub struct ChecklistItem {
     pub note_id: String,
     pub text: String,
     pub is_checked: bool,
-    /// Original ordering index preserved so unticking restores pending position.
+    /// Current ordering index within the note.
     pub position: i32,
+    /// Original creation/intended pending index so unchecking restores relative order.
+    #[serde(default)]
+    pub original_position: i32,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -215,6 +273,7 @@ impl ChecklistItem {
             text: text.into(),
             is_checked: false,
             position,
+            original_position: position,
             created_at: now,
             updated_at: now,
         }
@@ -224,6 +283,7 @@ impl ChecklistItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteWithItems {
     pub note: Note,
+    #[serde(default)]
     pub items: Vec<ChecklistItem>,
 }
 

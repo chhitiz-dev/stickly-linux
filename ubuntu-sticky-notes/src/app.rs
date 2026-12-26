@@ -1,6 +1,7 @@
 use crate::database::Database;
 use crate::models::NoteType;
 use crate::note_manager::NoteManager;
+use crate::settings;
 use crate::tray::{TrayAction, TrayController};
 use gtk4::gdk;
 use gtk4::gio;
@@ -25,6 +26,7 @@ impl SticklyApp {
         gtk_app.connect_startup(|app| {
             Self::load_css();
             app.set_accels_for_action("app.new-text-note", &["<Primary>n"]);
+            app.set_accels_for_action("app.new-list-note", &["<Primary><Shift>l"]);
             app.set_accels_for_action("app.new-checklist-note", &["<Primary><Shift>n"]);
             app.set_accels_for_action("app.show-manager", &["<Primary>m"]);
             app.set_accels_for_action("app.open-settings", &["<Primary>comma"]);
@@ -35,6 +37,7 @@ impl SticklyApp {
         let tray_for_activate = Rc::clone(&tray_slot);
         gtk_app.connect_activate(move |app| {
             if let Some(existing) = manager_for_activate.borrow().as_ref() {
+                settings::log_startup("Secondary instance activated; focusing existing Stickly");
                 existing.activate_existing();
                 return;
             }
@@ -42,16 +45,29 @@ impl SticklyApp {
             let start_instant =
                 std::env::var_os("STICKLY_MEASURE_STARTUP").map(|_| std::time::Instant::now());
 
-            let db = match Database::open_default() {
-                Ok(db) => db,
+            let db_path = Database::default_db_path();
+            let db = match Database::open_at(&db_path) {
+                Ok(db) => {
+                    settings::log_startup(&format!(
+                        "Opened SQLite database: {}",
+                        db_path.display()
+                    ));
+                    db
+                }
                 Err(err) => {
-                    eprintln!("Fatal: unable to open Stickly SQLite database: {err}");
+                    settings::log_startup(&format!(
+                        "Fatal: unable to open SQLite database {}: {err}",
+                        db_path.display()
+                    ));
                     app.quit();
                     return;
                 }
             };
 
             let manager = NoteManager::new(app.clone(), db);
+            // Independent startup verification: keep XDG autostart file healthy if enabled in DB.
+            settings::sync_autostart_if_needed(manager.current_settings().launch_on_startup);
+
             Self::register_actions(app, &manager);
             *manager_for_activate.borrow_mut() = Some(Rc::clone(&manager));
 
@@ -59,7 +75,9 @@ impl SticklyApp {
             let (tray_ctrl, tray_rx) = TrayController::spawn();
             *tray_for_activate.borrow_mut() = Some(tray_ctrl);
             Self::bind_tray_events(app, &manager, tray_rx);
+            settings::log_startup("System tray service spawned");
 
+            // Restore notes independently according to startup & restoration settings.
             manager.restore_on_startup(is_autostart);
 
             if let Some(t0) = start_instant {
@@ -75,6 +93,7 @@ impl SticklyApp {
         let manager_for_shutdown = Rc::clone(&manager_slot);
         let tray_for_shutdown = Rc::clone(&tray_slot);
         gtk_app.connect_shutdown(move |_| {
+            settings::log_startup("Stickly shutting down; flushing open notes");
             if let Some(manager) = manager_for_shutdown.borrow().as_ref() {
                 manager.flush_all_on_shutdown();
             }
@@ -104,6 +123,7 @@ impl SticklyApp {
                 };
                 match action {
                     TrayAction::NewTextNote => mgr.create_note(NoteType::Text),
+                    TrayAction::NewListNote => mgr.create_note(NoteType::List),
                     TrayAction::NewChecklistNote => mgr.create_note(NoteType::Checklist),
                     TrayAction::ShowAllNotes => mgr.show_all_notes(),
                     TrayAction::HideAllNotes => mgr.hide_all_notes(),
@@ -128,6 +148,15 @@ impl SticklyApp {
             }
         });
         app.add_action(&new_text);
+
+        let new_list = gio::SimpleAction::new("new-list-note", None);
+        let mgr_weak = Rc::downgrade(manager);
+        new_list.connect_activate(move |_, _| {
+            if let Some(mgr) = mgr_weak.upgrade() {
+                mgr.create_note(NoteType::List);
+            }
+        });
+        app.add_action(&new_list);
 
         let new_checklist = gio::SimpleAction::new("new-checklist-note", None);
         let mgr_weak = Rc::downgrade(manager);

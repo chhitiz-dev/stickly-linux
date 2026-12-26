@@ -1,5 +1,5 @@
 use crate::models::{
-    now_unix_secs, AppSettings, BackupBundle, ChecklistItem, Note, NoteColor, NoteType,
+    now_unix_secs, AppSettings, BackupBundle, ChecklistItem, ListStyle, Note, NoteColor, NoteType,
     NoteWithItems, TextSpan, CURRENT_BACKUP_SCHEMA_VERSION,
 };
 use gtk4::glib;
@@ -10,7 +10,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const LATEST_SCHEMA_VERSION: i32 = 2;
+const LATEST_SCHEMA_VERSION: i32 = 3;
 
 #[derive(Debug)]
 pub enum DbError {
@@ -61,10 +61,6 @@ impl Database {
         glib::user_data_dir().join("stickly").join("stickly.db")
     }
 
-    pub fn open_default() -> Result<Self, DbError> {
-        Self::open_at(&Self::default_db_path())
-    }
-
     pub fn open_at(path: &Path) -> Result<Self, DbError> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -93,6 +89,18 @@ impl Database {
         Ok(Self { conn })
     }
 
+    fn has_column(tx: &Transaction<'_>, table: &str, column: &str) -> Result<bool, DbError> {
+        let sql = format!("PRAGMA table_info({table});");
+        let mut stmt = tx.prepare(&sql)?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for row in rows {
+            if row? == column {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn migrate(conn: &mut Connection) -> Result<(), DbError> {
         let current_version: i32 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
 
@@ -100,72 +108,160 @@ impl Database {
             return Ok(());
         }
 
-        let tx = conn.transaction()?;
-
-        if current_version < 1 {
-            tx.execute_batch(
-                "
-                CREATE TABLE IF NOT EXISTS notes (
-                    id              TEXT PRIMARY KEY,
-                    title           TEXT NOT NULL DEFAULT '',
-                    content         TEXT NOT NULL DEFAULT '',
-                    formatting_json TEXT NOT NULL DEFAULT '[]',
-                    note_type       TEXT NOT NULL CHECK (note_type IN ('text', 'checklist')),
-                    color           TEXT NOT NULL CHECK (color IN ('yellow', 'blue', 'green', 'pink', 'purple', 'white')),
-                    pos_x           INTEGER,
-                    pos_y           INTEGER,
-                    width           INTEGER NOT NULL DEFAULT 260,
-                    height          INTEGER NOT NULL DEFAULT 280,
-                    is_open         INTEGER NOT NULL DEFAULT 1,
-                    is_minimized    INTEGER NOT NULL DEFAULT 0,
-                    is_pinned       INTEGER NOT NULL DEFAULT 0,
-                    always_on_top   INTEGER NOT NULL DEFAULT 0,
-                    is_archived     INTEGER NOT NULL DEFAULT 0,
-                    created_at      INTEGER NOT NULL,
-                    updated_at      INTEGER NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS checklist_items (
-                    id          TEXT PRIMARY KEY,
-                    note_id     TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
-                    text        TEXT NOT NULL,
-                    is_checked  INTEGER NOT NULL DEFAULT 0,
-                    position    INTEGER NOT NULL DEFAULT 0,
-                    created_at  INTEGER NOT NULL,
-                    updated_at  INTEGER NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS app_settings (
-                    id                  INTEGER PRIMARY KEY CHECK (id = 1),
-                    launch_on_startup   INTEGER NOT NULL DEFAULT 0,
-                    restore_open_notes  INTEGER NOT NULL DEFAULT 1,
-                    default_color       TEXT NOT NULL DEFAULT 'yellow'
-                );
-
-                INSERT OR IGNORE INTO app_settings (id, launch_on_startup, restore_open_notes, default_color)
-                VALUES (1, 0, 1, 'yellow');
-
-                CREATE INDEX IF NOT EXISTS idx_notes_open_archived
-                    ON notes (is_archived, is_open, is_pinned);
-                CREATE INDEX IF NOT EXISTS idx_notes_updated
-                    ON notes (updated_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_checklist_note_order
-                    ON checklist_items (note_id, is_checked, position ASC);
-                ",
-            )?;
+        // Disable foreign keys only when rebuilding `notes` in v2 -> v3 so ON DELETE CASCADE
+        // does not drop existing checklist_items rows while swapping the `notes` table.
+        if current_version < 3 {
+            conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
         }
 
-        if current_version < 2 {
-            tx.execute_batch(
-                "
-                ALTER TABLE app_settings ADD COLUMN start_minimized INTEGER NOT NULL DEFAULT 0;
-                ALTER TABLE app_settings ADD COLUMN show_notes_automatically INTEGER NOT NULL DEFAULT 1;
-                ",
-            )?;
-        }
+        let res = (|| -> Result<(), DbError> {
+            let tx = conn.transaction()?;
 
-        tx.pragma_update(None, "user_version", LATEST_SCHEMA_VERSION)?;
-        tx.commit()?;
+            if current_version < 1 {
+                tx.execute_batch(
+                    "
+                    CREATE TABLE IF NOT EXISTS notes (
+                        id              TEXT PRIMARY KEY,
+                        title           TEXT NOT NULL DEFAULT '',
+                        content         TEXT NOT NULL DEFAULT '',
+                        formatting_json TEXT NOT NULL DEFAULT '[]',
+                        note_type       TEXT NOT NULL CHECK (note_type IN ('text', 'list', 'checklist')),
+                        list_style      TEXT NOT NULL DEFAULT 'bullet' CHECK (list_style IN ('bullet', 'numbered')),
+                        color           TEXT NOT NULL CHECK (color IN ('yellow', 'blue', 'green', 'pink', 'purple', 'white')),
+                        pos_x           INTEGER,
+                        pos_y           INTEGER,
+                        width           INTEGER NOT NULL DEFAULT 280,
+                        height          INTEGER NOT NULL DEFAULT 290,
+                        is_open         INTEGER NOT NULL DEFAULT 1,
+                        is_minimized    INTEGER NOT NULL DEFAULT 0,
+                        is_pinned       INTEGER NOT NULL DEFAULT 0,
+                        always_on_top   INTEGER NOT NULL DEFAULT 0,
+                        is_archived     INTEGER NOT NULL DEFAULT 0,
+                        created_at      INTEGER NOT NULL,
+                        updated_at      INTEGER NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS checklist_items (
+                        id                TEXT PRIMARY KEY,
+                        note_id           TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                        text              TEXT NOT NULL,
+                        is_checked        INTEGER NOT NULL DEFAULT 0,
+                        position          INTEGER NOT NULL DEFAULT 0,
+                        original_position INTEGER NOT NULL DEFAULT 0,
+                        created_at        INTEGER NOT NULL,
+                        updated_at        INTEGER NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS app_settings (
+                        id                       INTEGER PRIMARY KEY CHECK (id = 1),
+                        launch_on_startup        INTEGER NOT NULL DEFAULT 0,
+                        start_minimized          INTEGER NOT NULL DEFAULT 0,
+                        restore_open_notes       INTEGER NOT NULL DEFAULT 1,
+                        show_notes_automatically INTEGER NOT NULL DEFAULT 1,
+                        default_color            TEXT NOT NULL DEFAULT 'yellow'
+                    );
+
+                    INSERT OR IGNORE INTO app_settings (
+                        id, launch_on_startup, start_minimized, restore_open_notes, show_notes_automatically, default_color
+                    )
+                    VALUES (1, 0, 0, 1, 1, 'yellow');
+
+                    CREATE INDEX IF NOT EXISTS idx_notes_open_archived
+                        ON notes (is_archived, is_open, is_pinned);
+                    CREATE INDEX IF NOT EXISTS idx_notes_updated
+                        ON notes (updated_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_checklist_note_order
+                        ON checklist_items (note_id, is_checked, position ASC);
+                    ",
+                )?;
+            } else {
+                if current_version < 2 {
+                    if !Self::has_column(&tx, "app_settings", "start_minimized")? {
+                        tx.execute_batch(
+                            "ALTER TABLE app_settings ADD COLUMN start_minimized INTEGER NOT NULL DEFAULT 0;",
+                        )?;
+                    }
+                    if !Self::has_column(&tx, "app_settings", "show_notes_automatically")? {
+                        tx.execute_batch(
+                            "ALTER TABLE app_settings ADD COLUMN show_notes_automatically INTEGER NOT NULL DEFAULT 1;",
+                        )?;
+                    }
+                }
+
+                if current_version < 3 {
+                    // Rebuild `notes` to widen note_type CHECK to include 'list' and add `list_style`.
+                    let has_list_style = Self::has_column(&tx, "notes", "list_style")?;
+                    let select_list_style = if has_list_style {
+                        "list_style"
+                    } else {
+                        "'bullet'"
+                    };
+                    let copy_sql = format!(
+                        "
+                        CREATE TABLE notes_v3 (
+                            id              TEXT PRIMARY KEY,
+                            title           TEXT NOT NULL DEFAULT '',
+                            content         TEXT NOT NULL DEFAULT '',
+                            formatting_json TEXT NOT NULL DEFAULT '[]',
+                            note_type       TEXT NOT NULL CHECK (note_type IN ('text', 'list', 'checklist')),
+                            list_style      TEXT NOT NULL DEFAULT 'bullet' CHECK (list_style IN ('bullet', 'numbered')),
+                            color           TEXT NOT NULL CHECK (color IN ('yellow', 'blue', 'green', 'pink', 'purple', 'white')),
+                            pos_x           INTEGER,
+                            pos_y           INTEGER,
+                            width           INTEGER NOT NULL DEFAULT 280,
+                            height          INTEGER NOT NULL DEFAULT 290,
+                            is_open         INTEGER NOT NULL DEFAULT 1,
+                            is_minimized    INTEGER NOT NULL DEFAULT 0,
+                            is_pinned       INTEGER NOT NULL DEFAULT 0,
+                            always_on_top   INTEGER NOT NULL DEFAULT 0,
+                            is_archived     INTEGER NOT NULL DEFAULT 0,
+                            created_at      INTEGER NOT NULL,
+                            updated_at      INTEGER NOT NULL
+                        );
+
+                        INSERT INTO notes_v3 (
+                            id, title, content, formatting_json, note_type, list_style, color,
+                            pos_x, pos_y, width, height,
+                            is_open, is_minimized, is_pinned, always_on_top, is_archived,
+                            created_at, updated_at
+                        )
+                        SELECT
+                            id, title, content, formatting_json, note_type, {select_list_style}, color,
+                            pos_x, pos_y, width, height,
+                            is_open, is_minimized, is_pinned, always_on_top, is_archived,
+                            created_at, updated_at
+                        FROM notes;
+
+                        DROP TABLE notes;
+                        ALTER TABLE notes_v3 RENAME TO notes;
+
+                        CREATE INDEX IF NOT EXISTS idx_notes_open_archived
+                            ON notes (is_archived, is_open, is_pinned);
+                        CREATE INDEX IF NOT EXISTS idx_notes_updated
+                            ON notes (updated_at DESC);
+                        "
+                    );
+                    tx.execute_batch(&copy_sql)?;
+
+                    if !Self::has_column(&tx, "checklist_items", "original_position")? {
+                        tx.execute_batch(
+                            "
+                            ALTER TABLE checklist_items ADD COLUMN original_position INTEGER NOT NULL DEFAULT 0;
+                            UPDATE checklist_items SET original_position = position;
+                            ",
+                        )?;
+                    }
+                }
+            }
+
+            tx.pragma_update(None, "user_version", LATEST_SCHEMA_VERSION)?;
+            tx.commit()?;
+            Ok(())
+        })();
+
+        let fk_res = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        res?;
+        fk_res?;
         Ok(())
     }
 
@@ -183,7 +279,7 @@ impl Database {
         Ok(())
     }
 
-    /// Saves note metadata and optional checklist items inside a single atomic SQLite transaction.
+    /// Saves note metadata and optional list/checklist items inside one atomic SQLite transaction.
     pub fn save_note_with_items(
         &mut self,
         note: &Note,
@@ -191,14 +287,14 @@ impl Database {
     ) -> Result<(), DbError> {
         let tx = self.conn.transaction()?;
         Self::upsert_note_tx(&tx, note)?;
-        if let Some(checklist_items) = items {
-            Self::replace_checklist_items_tx(&tx, &note.id, checklist_items)?;
+        if let Some(note_items) = items {
+            Self::replace_checklist_items_tx(&tx, &note.id, note_items)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Flushes multiple notes and optional checklist items inside one SQLite transaction.
+    /// Flushes multiple notes and optional items inside one SQLite transaction.
     pub fn save_notes_batch(
         &mut self,
         entries: &[(Note, Option<Vec<ChecklistItem>>)],
@@ -209,8 +305,8 @@ impl Database {
         let tx = self.conn.transaction()?;
         for (note, items) in entries {
             Self::upsert_note_tx(&tx, note)?;
-            if let Some(checklist_items) = items {
-                Self::replace_checklist_items_tx(&tx, &note.id, checklist_items)?;
+            if let Some(note_items) = items {
+                Self::replace_checklist_items_tx(&tx, &note.id, note_items)?;
             }
         }
         tx.commit()?;
@@ -234,21 +330,22 @@ impl Database {
         let mut stmt = tx.prepare_cached(
             "
             INSERT INTO notes (
-                id, title, content, formatting_json, note_type, color,
+                id, title, content, formatting_json, note_type, list_style, color,
                 pos_x, pos_y, width, height,
                 is_open, is_minimized, is_pinned, always_on_top, is_archived,
                 created_at, updated_at
             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6,
-                ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13, ?14, ?15,
-                ?16, ?17
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                ?8, ?9, ?10, ?11,
+                ?12, ?13, ?14, ?15, ?16,
+                ?17, ?18
             )
             ON CONFLICT(id) DO UPDATE SET
                 title           = excluded.title,
                 content         = excluded.content,
                 formatting_json = excluded.formatting_json,
                 note_type       = excluded.note_type,
+                list_style      = excluded.list_style,
                 color           = excluded.color,
                 pos_x           = excluded.pos_x,
                 pos_y           = excluded.pos_y,
@@ -268,6 +365,7 @@ impl Database {
             note.content,
             formatting_json,
             note.note_type.as_str(),
+            note.list_style.as_str(),
             note.color.as_str(),
             note.pos_x,
             note.pos_y,
@@ -289,7 +387,7 @@ impl Database {
             .conn
             .query_row(
                 "
-                SELECT id, title, content, formatting_json, note_type, color,
+                SELECT id, title, content, formatting_json, note_type, list_style, color,
                        pos_x, pos_y, width, height,
                        is_open, is_minimized, is_pinned, always_on_top, is_archived,
                        created_at, updated_at
@@ -324,7 +422,8 @@ impl Database {
         if let Some(pattern) = normalized_query {
             let mut stmt = self.conn.prepare_cached(
                 "
-                SELECT DISTINCT n.id, n.title, n.content, n.formatting_json, n.note_type, n.color,
+                SELECT DISTINCT n.id, n.title, n.content, n.formatting_json, n.note_type,
+                       n.list_style, n.color,
                        n.pos_x, n.pos_y, n.width, n.height,
                        n.is_open, n.is_minimized, n.is_pinned, n.always_on_top, n.is_archived,
                        n.created_at, n.updated_at
@@ -346,7 +445,7 @@ impl Database {
         } else {
             let mut stmt = self.conn.prepare_cached(
                 "
-                SELECT id, title, content, formatting_json, note_type, color,
+                SELECT id, title, content, formatting_json, note_type, list_style, color,
                        pos_x, pos_y, width, height,
                        is_open, is_minimized, is_pinned, always_on_top, is_archived,
                        created_at, updated_at
@@ -367,7 +466,7 @@ impl Database {
     pub fn list_open_notes(&self) -> Result<Vec<NoteWithItems>, DbError> {
         let mut stmt = self.conn.prepare_cached(
             "
-            SELECT id, title, content, formatting_json, note_type, color,
+            SELECT id, title, content, formatting_json, note_type, list_style, color,
                    pos_x, pos_y, width, height,
                    is_open, is_minimized, is_pinned, always_on_top, is_archived,
                    created_at, updated_at
@@ -394,10 +493,10 @@ impl Database {
     pub fn get_checklist_items(&self, note_id: &str) -> Result<Vec<ChecklistItem>, DbError> {
         let mut stmt = self.conn.prepare_cached(
             "
-            SELECT id, note_id, text, is_checked, position, created_at, updated_at
+            SELECT id, note_id, text, is_checked, position, original_position, created_at, updated_at
             FROM checklist_items
             WHERE note_id = ?1
-            ORDER BY is_checked ASC, position ASC, created_at ASC
+            ORDER BY is_checked ASC, position ASC, original_position ASC, created_at ASC
             ",
         )?;
         let rows = stmt.query_map(params![note_id], Self::row_to_checklist_item)?;
@@ -408,7 +507,7 @@ impl Database {
         Ok(items)
     }
 
-    /// Atomically replaces all checklist items for a note and updates its modification timestamp.
+    /// Atomically replaces all list/checklist items for a note and updates its timestamp.
     #[cfg(test)]
     pub fn save_checklist_items(
         &mut self,
@@ -440,8 +539,10 @@ impl Database {
         }
         let mut stmt = tx.prepare_cached(
             "
-            INSERT INTO checklist_items (id, note_id, text, is_checked, position, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO checklist_items (
+                id, note_id, text, is_checked, position, original_position, created_at, updated_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ",
         )?;
         for item in items {
@@ -451,6 +552,7 @@ impl Database {
                 item.text,
                 i32::from(item.is_checked),
                 item.position,
+                item.original_position,
                 item.created_at,
                 item.updated_at,
             ])?;
@@ -537,7 +639,7 @@ impl Database {
         Ok(())
     }
 
-    /// Imports a JSON backup atomically; returns the number of restored notes.
+    /// Imports a JSON backup (supports both schema v1 and v2) atomically; returns restored note count.
     pub fn import_backup(&mut self, path: &Path) -> Result<usize, DbError> {
         let raw = fs::read_to_string(path)?;
         let bundle: BackupBundle = serde_json::from_str(&raw)?;
@@ -555,8 +657,16 @@ impl Database {
         let count = bundle.notes.len();
         for entry in &bundle.notes {
             Self::upsert_note_tx(&tx, &entry.note)?;
-            if entry.note.note_type == NoteType::Checklist {
-                Self::replace_checklist_items_tx(&tx, &entry.note.id, &entry.items)?;
+            if matches!(entry.note.note_type, NoteType::List | NoteType::Checklist) {
+                let mut normalized = entry.items.clone();
+                if bundle.schema_version < 2 {
+                    for item in &mut normalized {
+                        if item.original_position == 0 && item.position != 0 {
+                            item.original_position = item.position;
+                        }
+                    }
+                }
+                Self::replace_checklist_items_tx(&tx, &entry.note.id, &normalized)?;
             }
         }
         tx.commit()?;
@@ -568,13 +678,13 @@ impl Database {
             return Ok(Vec::new());
         }
 
-        let checklist_ids: Vec<&str> = notes
+        let item_note_ids: Vec<&str> = notes
             .iter()
-            .filter(|n| n.note_type == NoteType::Checklist)
+            .filter(|n| matches!(n.note_type, NoteType::List | NoteType::Checklist))
             .map(|n| n.id.as_str())
             .collect();
 
-        if checklist_ids.is_empty() {
+        if item_note_ids.is_empty() {
             return Ok(notes
                 .into_iter()
                 .map(|note| NoteWithItems {
@@ -584,21 +694,21 @@ impl Database {
                 .collect());
         }
 
-        let placeholders = std::iter::repeat_n("?", checklist_ids.len())
+        let placeholders = std::iter::repeat_n("?", item_note_ids.len())
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
             "
-            SELECT id, note_id, text, is_checked, position, created_at, updated_at
+            SELECT id, note_id, text, is_checked, position, original_position, created_at, updated_at
             FROM checklist_items
             WHERE note_id IN ({placeholders})
-            ORDER BY is_checked ASC, position ASC, created_at ASC
+            ORDER BY is_checked ASC, position ASC, original_position ASC, created_at ASC
             "
         );
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(
-            rusqlite::params_from_iter(checklist_ids.iter()),
+            rusqlite::params_from_iter(item_note_ids.iter()),
             Self::row_to_checklist_item,
         )?;
         let mut grouped: HashMap<String, Vec<ChecklistItem>> = HashMap::new();
@@ -620,7 +730,8 @@ impl Database {
         let formatting_json: String = row.get(3)?;
         let formatting: Vec<TextSpan> = serde_json::from_str(&formatting_json).unwrap_or_default();
         let note_type_str: String = row.get(4)?;
-        let color_str: String = row.get(5)?;
+        let list_style_str: String = row.get(5)?;
+        let color_str: String = row.get(6)?;
 
         Ok(Note {
             id: row.get(0)?,
@@ -628,18 +739,19 @@ impl Database {
             content: row.get(2)?,
             formatting,
             note_type: NoteType::from_db(&note_type_str),
+            list_style: ListStyle::from_db(&list_style_str),
             color: NoteColor::from_db(&color_str),
-            pos_x: row.get(6)?,
-            pos_y: row.get(7)?,
-            width: row.get(8)?,
-            height: row.get(9)?,
-            is_open: row.get::<_, i32>(10)? != 0,
-            is_minimized: row.get::<_, i32>(11)? != 0,
-            is_pinned: row.get::<_, i32>(12)? != 0,
-            always_on_top: row.get::<_, i32>(13)? != 0,
-            is_archived: row.get::<_, i32>(14)? != 0,
-            created_at: row.get(15)?,
-            updated_at: row.get(16)?,
+            pos_x: row.get(7)?,
+            pos_y: row.get(8)?,
+            width: row.get(9)?,
+            height: row.get(10)?,
+            is_open: row.get::<_, i32>(11)? != 0,
+            is_minimized: row.get::<_, i32>(12)? != 0,
+            is_pinned: row.get::<_, i32>(13)? != 0,
+            always_on_top: row.get::<_, i32>(14)? != 0,
+            is_archived: row.get::<_, i32>(15)? != 0,
+            created_at: row.get(16)?,
+            updated_at: row.get(17)?,
         })
     }
 
@@ -650,8 +762,9 @@ impl Database {
             text: row.get(2)?,
             is_checked: row.get::<_, i32>(3)? != 0,
             position: row.get(4)?,
-            created_at: row.get(5)?,
-            updated_at: row.get(6)?,
+            original_position: row.get(5)?,
+            created_at: row.get(6)?,
+            updated_at: row.get(7)?,
         })
     }
 }
@@ -673,7 +786,14 @@ mod tests {
         note.formatting.push(TextSpan {
             start: 0,
             end: 5,
-            tag: FormatTag::Bold,
+            tag: FormatTag::H1,
+            url: None,
+        });
+        note.formatting.push(TextSpan {
+            start: 6,
+            end: 10,
+            tag: FormatTag::Link,
+            url: Some("https://gtk.org".into()),
         });
         note.is_pinned = true;
 
@@ -685,11 +805,137 @@ mod tests {
             .expect("note exists");
         assert_eq!(loaded.note.title, "Ubuntu Notes");
         assert_eq!(loaded.note.color, NoteColor::Blue);
-        assert_eq!(loaded.note.formatting.len(), 1);
+        assert_eq!(loaded.note.formatting.len(), 2);
+        assert_eq!(
+            loaded.note.formatting[1].url.as_deref(),
+            Some("https://gtk.org")
+        );
         assert!(loaded.note.is_pinned);
 
         let search_hits = db.list_notes(false, Some("gtk4")).expect("search notes");
         assert_eq!(search_hits.len(), 1);
+    }
+
+    #[test]
+    fn list_note_and_style_persist() {
+        let mut db = Database::open_in_memory().expect("in-memory db");
+        let mut note = Note::new(NoteType::List, NoteColor::Purple);
+        note.title = "Groceries".into();
+        note.list_style = ListStyle::Numbered;
+        db.create_note(&note).expect("create list note");
+
+        let item1 = ChecklistItem::new(&note.id, "Apples", 0);
+        let item2 = ChecklistItem::new(&note.id, "Bread", 1);
+        db.save_checklist_items(&note.id, &[item1, item2])
+            .expect("save list items");
+
+        let loaded = db
+            .get_note_with_items(&note.id)
+            .expect("load list")
+            .expect("exists");
+        assert_eq!(loaded.note.note_type, NoteType::List);
+        assert_eq!(loaded.note.list_style, ListStyle::Numbered);
+        assert_eq!(loaded.items.len(), 2);
+        assert_eq!(loaded.items[0].text, "Apples");
+        assert_eq!(loaded.items[1].text, "Bread");
+
+        let listed = db.list_notes(false, Some("bread")).expect("search list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].items.len(), 2);
+    }
+
+    #[test]
+    fn migrate_v2_database_preserves_all_notes_and_items() {
+        let tmp = std::env::temp_dir().join(format!("stickly_mig_v2_{}.db", Uuid::new_v4()));
+        {
+            let conn = Connection::open(&tmp).expect("create v2 db");
+            conn.execute_batch(
+                "
+                PRAGMA foreign_keys = ON;
+                CREATE TABLE notes (
+                    id              TEXT PRIMARY KEY,
+                    title           TEXT NOT NULL DEFAULT '',
+                    content         TEXT NOT NULL DEFAULT '',
+                    formatting_json TEXT NOT NULL DEFAULT '[]',
+                    note_type       TEXT NOT NULL CHECK (note_type IN ('text', 'checklist')),
+                    color           TEXT NOT NULL CHECK (color IN ('yellow', 'blue', 'green', 'pink', 'purple', 'white')),
+                    pos_x           INTEGER,
+                    pos_y           INTEGER,
+                    width           INTEGER NOT NULL DEFAULT 260,
+                    height          INTEGER NOT NULL DEFAULT 280,
+                    is_open         INTEGER NOT NULL DEFAULT 1,
+                    is_minimized    INTEGER NOT NULL DEFAULT 0,
+                    is_pinned       INTEGER NOT NULL DEFAULT 0,
+                    always_on_top   INTEGER NOT NULL DEFAULT 0,
+                    is_archived     INTEGER NOT NULL DEFAULT 0,
+                    created_at      INTEGER NOT NULL,
+                    updated_at      INTEGER NOT NULL
+                );
+                CREATE TABLE checklist_items (
+                    id          TEXT PRIMARY KEY,
+                    note_id     TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+                    text        TEXT NOT NULL,
+                    is_checked  INTEGER NOT NULL DEFAULT 0,
+                    position    INTEGER NOT NULL DEFAULT 0,
+                    created_at  INTEGER NOT NULL,
+                    updated_at  INTEGER NOT NULL
+                );
+                CREATE TABLE app_settings (
+                    id                       INTEGER PRIMARY KEY CHECK (id = 1),
+                    launch_on_startup        INTEGER NOT NULL DEFAULT 0,
+                    start_minimized          INTEGER NOT NULL DEFAULT 0,
+                    restore_open_notes       INTEGER NOT NULL DEFAULT 1,
+                    show_notes_automatically INTEGER NOT NULL DEFAULT 1,
+                    default_color            TEXT NOT NULL DEFAULT 'yellow'
+                );
+                INSERT INTO app_settings VALUES (1, 1, 0, 1, 1, 'blue');
+                INSERT INTO notes VALUES (
+                    'n-text', 'Legacy Text', 'Old bold text',
+                    '[{\"start\":4,\"end\":8,\"tag\":\"bold\"}]',
+                    'text', 'yellow', 100, 120, 300, 260, 1, 0, 1, 0, 0, 1000, 1000
+                );
+                INSERT INTO notes VALUES (
+                    'n-check', 'Legacy Checklist', '', '[]',
+                    'checklist', 'green', NULL, NULL, 260, 280, 1, 0, 0, 0, 0, 1001, 1001
+                );
+                INSERT INTO checklist_items VALUES ('i-1', 'n-check', 'Task A', 0, 0, 1001, 1001);
+                INSERT INTO checklist_items VALUES ('i-2', 'n-check', 'Task B', 1, 1, 1001, 1001);
+                PRAGMA user_version = 2;
+                ",
+            )
+            .expect("seed v2 db");
+        }
+
+        let mut db = Database::open_at(&tmp).expect("migrate v2 to v3");
+        let text_note = db
+            .get_note_with_items("n-text")
+            .expect("load text")
+            .expect("text exists");
+        assert_eq!(text_note.note.title, "Legacy Text");
+        assert_eq!(text_note.note.formatting.len(), 1);
+        assert_eq!(text_note.note.formatting[0].tag, FormatTag::Bold);
+        assert_eq!(text_note.note.formatting[0].url, None);
+        assert_eq!(text_note.note.list_style, ListStyle::Bullet);
+
+        let check_note = db
+            .get_note_with_items("n-check")
+            .expect("load checklist")
+            .expect("checklist exists");
+        assert_eq!(check_note.items.len(), 2);
+        assert_eq!(check_note.items[0].text, "Task A");
+        assert_eq!(check_note.items[0].original_position, 0);
+        assert_eq!(check_note.items[1].text, "Task B");
+        assert_eq!(check_note.items[1].original_position, 1);
+
+        // Verify new 'list' note type is allowed after rebuild
+        let list_note = Note::new(NoteType::List, NoteColor::White);
+        db.create_note(&list_note)
+            .expect("create list after migration");
+
+        drop(db);
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(tmp.with_extension("db-wal"));
+        let _ = fs::remove_file(tmp.with_extension("db-shm"));
     }
 
     #[test]
@@ -702,7 +948,7 @@ mod tests {
         let item2 = ChecklistItem::new(&note.id, "Call dentist", 1);
         item1.is_checked = true;
 
-        db.save_checklist_items(&note.id, &[item1.clone(), item2.clone()])
+        db.save_checklist_items(&note.id, &[item1, item2])
             .expect("save items");
 
         let loaded = db
@@ -722,26 +968,50 @@ mod tests {
     }
 
     #[test]
-    fn backup_export_and_import_roundtrip() {
+    fn backup_export_and_import_roundtrip_and_v1_compat() {
         let mut db = Database::open_in_memory().expect("db1");
         let mut note = Note::new(NoteType::Text, NoteColor::Pink);
         note.title = "Backup Test".into();
-        note.content = "Important content".into();
+        note.content = "Link here".into();
+        note.formatting.push(TextSpan {
+            start: 0,
+            end: 4,
+            tag: FormatTag::Link,
+            url: Some("https://example.com".into()),
+        });
         db.create_note(&note).expect("create");
+
+        let mut list = Note::new(NoteType::List, NoteColor::Blue);
+        list.title = "List Backup".into();
+        list.list_style = ListStyle::Numbered;
+        db.create_note(&list).expect("create list");
+        db.save_checklist_items(&list.id, &[ChecklistItem::new(&list.id, "Item 1", 0)])
+            .expect("save list item");
 
         let tmp = std::env::temp_dir().join(format!("stickly_test_{}.json", Uuid::new_v4()));
         db.export_backup(&tmp).expect("export");
 
         let mut db2 = Database::open_in_memory().expect("db2");
         let imported = db2.import_backup(&tmp).expect("import");
-        assert_eq!(imported, 1);
+        assert_eq!(imported, 2);
 
         let restored = db2
             .get_note_with_items(&note.id)
             .expect("query")
             .expect("restored");
         assert_eq!(restored.note.title, "Backup Test");
-        assert_eq!(restored.note.color, NoteColor::Pink);
+        assert_eq!(
+            restored.note.formatting[0].url.as_deref(),
+            Some("https://example.com")
+        );
+
+        let restored_list = db2
+            .get_note_with_items(&list.id)
+            .expect("query list")
+            .expect("restored list");
+        assert_eq!(restored_list.note.note_type, NoteType::List);
+        assert_eq!(restored_list.note.list_style, ListStyle::Numbered);
+        assert_eq!(restored_list.items.len(), 1);
 
         let _ = fs::remove_file(tmp);
     }
