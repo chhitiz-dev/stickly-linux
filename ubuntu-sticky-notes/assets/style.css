@@ -628,3 +628,19 @@ window.sticky-window {
 .oauth-status-failed {
     color: #C01C28;
 }
+
+.secret-service-warning {
+    background-color: alpha(#C01C28, 0.08);
+    border: 1px solid alpha(#C01C28, 0.35);
+    border-radius: 9px;
+    padding: 10px 12px;
+}
+
+.secret-install-cmd {
+    font-family: monospace;
+    font-size: 12px;
+    background-color: alpha(currentColor, 0.06);
+    border: 1px solid alpha(currentColor, 0.14);
+    border-radius: 6px;
+    padding: 6px 8px;
+}

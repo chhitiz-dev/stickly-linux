@@ -44,11 +44,12 @@ Section: utils
 Priority: optional
 Architecture: ${ARCH}
 Depends: libgtk-4-1 (>= 4.10), libdbus-1-3, libc6
-Recommends: gnome-shell-extension-appindicator
+Recommends: gnome-shell-extension-appindicator, libsecret-tools, gnome-keyring, curl
 Maintainer: Stickly Contributors
 Description: Lightweight native Ubuntu sticky notes application
  A minimal, fast sticky notes application built with Rust, GTK4, and SQLite.
- Supports normal text notes, checklists, pastel colours, and local persistence.
+ Supports text notes, lists, checklists, local calendar schedules, and optional
+ Google/Outlook calendar sync using Linux Secret Service (GNOME Keyring).
 EOF
 
 cat > "$BUILD_ROOT/DEBIAN/postinst" <<'EOF'

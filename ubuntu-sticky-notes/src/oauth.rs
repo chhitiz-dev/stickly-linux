@@ -1,9 +1,12 @@
 use gtk4::gio;
 use gtk4::glib;
-use serde::Deserialize;
+use gtk4::glib::variant::ToVariant;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,14 +15,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const SECRET_SERVICE_NAME: &str = "io.github.stickly";
+const SECRET_SERVICE_BUS: &str = "org.freedesktop.secrets";
+const SECRET_SERVICE_PATH: &str = "/org/freedesktop/secrets";
 const OAUTH_TIMEOUT_SECS: u64 = 180;
 const MAX_CALLBACK_BYTES: usize = 8192;
+const DBUS_TIMEOUT_MS: i32 = 3000;
 
 const GOOGLE_AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
-const GOOGLE_CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
+const GOOGLE_CALENDAR_SCOPE: &str = "openid email https://www.googleapis.com/auth/calendar.events";
 
-const MICROSOFT_GRAPH_SCOPE: &str = "offline_access User.Read Calendars.ReadWrite";
+const MICROSOFT_GRAPH_SCOPE: &str = "openid email offline_access User.Read Calendars.ReadWrite";
+
+const UBUNTU_SECRET_INSTALL_CMD: &str = "sudo apt install libsecret-tools gnome-keyring";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CalendarProvider {
@@ -61,7 +69,7 @@ impl CalendarProvider {
 pub enum AuthStatus {
     NotConnected,
     Syncing,
-    Connected,
+    Connected { account: Option<String> },
     Failed(String),
 }
 
@@ -70,10 +78,123 @@ impl AuthStatus {
         match self {
             Self::NotConnected => "Not Connected",
             Self::Syncing => "Syncing",
-            Self::Connected => "Connected",
+            Self::Connected { .. } => "Connected",
             Self::Failed(_) => "Authentication Failed",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretBackendKind {
+    DBus,
+    SecretTool,
+}
+
+impl SecretBackendKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DBus => "Linux Secret Service (D-Bus)",
+            Self::SecretTool => "Linux Secret Service (secret-tool)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretServiceStatus {
+    Available { backend: SecretBackendKind },
+    DaemonUnavailable { cli_installed: bool, detail: String },
+    MissingTools { detail: String },
+    Error(String),
+}
+
+impl SecretServiceStatus {
+    pub fn is_available(&self) -> bool {
+        matches!(self, Self::Available { .. })
+    }
+
+    pub fn install_command(&self) -> Option<&'static str> {
+        match self {
+            Self::DaemonUnavailable { .. } | Self::MissingTools { .. } => {
+                Some(UBUNTU_SECRET_INSTALL_CMD)
+            }
+            Self::Available { .. } | Self::Error(_) => None,
+        }
+    }
+
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Available { backend } => format!("{} is available.", backend.label()),
+            Self::DaemonUnavailable {
+                cli_installed,
+                detail,
+            } => {
+                if *cli_installed {
+                    format!(
+                        "Secret Service daemon (GNOME Keyring / org.freedesktop.secrets) is not \
+                         running. {detail} Start your keyring daemon or install it on Ubuntu:"
+                    )
+                } else {
+                    format!(
+                        "GNOME Keyring / Secret Service daemon is not running and 'secret-tool' \
+                         is not installed. {detail} Install and start it on Ubuntu:"
+                    )
+                }
+            }
+            Self::MissingTools { detail } => format!(
+                "Linux Secret Service is unavailable and 'secret-tool' (libsecret-tools) is not \
+                 installed. {detail} Install the required packages on Ubuntu:"
+            ),
+            Self::Error(msg) => format!("Secret Service check failed: {msg}"),
+        }
+    }
+
+    pub fn error_for_flow(&self) -> String {
+        match self.install_command() {
+            Some(cmd) => format!("{} Run: {cmd}", self.user_message()),
+            None => self.user_message(),
+        }
+    }
+}
+
+/// Stored inside Linux Secret Service only — never written to SQLite or plaintext files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredCredential {
+    pub refresh_token: String,
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+impl StoredCredential {
+    pub fn encode(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| format!("Failed encoding credential payload: {e}"))
+    }
+
+    pub fn decode(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Ok(parsed) = serde_json::from_str::<StoredCredential>(trimmed) {
+            if !parsed.refresh_token.trim().is_empty() {
+                return Some(StoredCredential {
+                    refresh_token: parsed.refresh_token,
+                    account: sanitize_account_label(parsed.account),
+                });
+            }
+        }
+        // Backwards compatibility with raw refresh tokens stored before account metadata existed.
+        Some(StoredCredential {
+            refresh_token: trimmed.to_string(),
+            account: None,
+        })
+    }
+}
+
+pub trait CredentialStore {
+    fn status(&self) -> SecretServiceStatus;
+    fn store(&self, provider: CalendarProvider, cred: &StoredCredential) -> Result<(), String>;
+    fn lookup(&self, provider: CalendarProvider) -> Result<Option<StoredCredential>, String>;
+    fn clear(&self, provider: CalendarProvider) -> Result<(), String>;
 }
 
 #[derive(Debug, Clone)]
@@ -102,14 +223,16 @@ struct TokenResponse {
     #[serde(default)]
     refresh_token: Option<String>,
     #[serde(default)]
+    id_token: Option<String>,
+    #[serde(default)]
     error: Option<String>,
     #[serde(default)]
     error_description: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OAuthFlowOutcome {
-    Connected,
+    Connected { account: Option<String> },
     Cancelled,
     Failed(String),
 }
@@ -191,8 +314,8 @@ pub fn missing_config_dialog_text(provider: CalendarProvider) -> (&'static str, 
                    STICKLY_GOOGLE_CLIENT_SECRET=<optional-client-secret>\n\n\
                  Or create {path_disp}:\n\
                    {{\"google_client_id\": \"<your-client-id>\"}}\n\n\
-                 Tokens are stored securely in GNOME Keyring via libsecret \
-                 (requires `secret-tool` from package `libsecret-tools`).\n\
+                 Tokens are stored securely in Linux Secret Service (GNOME Keyring / D-Bus).\n\
+                 Optional fallback package on Ubuntu: {UBUNTU_SECRET_INSTALL_CMD}\n\
                  Local SQLite remains your primary storage.",
                 path_disp = path.display()
             ),
@@ -213,12 +336,59 @@ pub fn missing_config_dialog_text(provider: CalendarProvider) -> (&'static str, 
                  Or create {path_disp}:\n\
                    {{\"microsoft_client_id\": \"<your-client-id>\", \
                      \"microsoft_tenant_id\": \"common\"}}\n\n\
-                 Tokens are stored securely in GNOME Keyring via libsecret \
-                 (requires `secret-tool` from package `libsecret-tools`).\n\
+                 Tokens are stored securely in Linux Secret Service (GNOME Keyring / D-Bus).\n\
+                 Optional fallback package on Ubuntu: {UBUNTU_SECRET_INSTALL_CMD}\n\
                  Local SQLite remains your primary storage.",
                 path_disp = path.display()
             ),
         ),
+    }
+}
+
+/// Probes Secret Service availability and any stored credential metadata for `provider`.
+pub fn probe_provider_state(provider: CalendarProvider) -> (SecretServiceStatus, AuthStatus) {
+    probe_connection_with_store(&SystemCredentialStore, provider)
+}
+
+pub fn probe_connection_with_store<S: CredentialStore>(
+    store: &S,
+    provider: CalendarProvider,
+) -> (SecretServiceStatus, AuthStatus) {
+    let svc_status = store.status();
+    if !svc_status.is_available() {
+        return (svc_status, AuthStatus::NotConnected);
+    }
+    match store.lookup(provider) {
+        Ok(Some(cred)) => (
+            svc_status,
+            AuthStatus::Connected {
+                account: cred.account,
+            },
+        ),
+        Ok(None) => (svc_status, AuthStatus::NotConnected),
+        Err(err) => (svc_status, AuthStatus::Failed(err)),
+    }
+}
+
+/// Persists an exchanged credential strictly via `store`; never reports success on failure.
+pub fn finalize_oauth_with_store<S: CredentialStore>(
+    store: &S,
+    provider: CalendarProvider,
+    token_result: Result<StoredCredential, String>,
+) -> OAuthFlowOutcome {
+    let cred = match token_result {
+        Ok(c) => c,
+        Err(msg) => return OAuthFlowOutcome::Failed(msg),
+    };
+    let svc_status = store.status();
+    if !svc_status.is_available() {
+        return OAuthFlowOutcome::Failed(svc_status.error_for_flow());
+    }
+    if let Err(msg) = store.store(provider, &cred) {
+        return OAuthFlowOutcome::Failed(msg);
+    }
+    OAuthFlowOutcome::Connected {
+        account: cred.account,
     }
 }
 
@@ -228,6 +398,12 @@ pub fn run_oauth_flow(
     config: ProviderOAuthConfig,
     cancel: Arc<AtomicBool>,
 ) -> OAuthFlowOutcome {
+    let store = SystemCredentialStore;
+    let svc_status = store.status();
+    if !svc_status.is_available() {
+        return OAuthFlowOutcome::Failed(svc_status.error_for_flow());
+    }
+
     let listener = match TcpListener::bind("127.0.0.1:0") {
         Ok(l) => l,
         Err(err) => {
@@ -273,22 +449,14 @@ pub fn run_oauth_flow(
         return OAuthFlowOutcome::Cancelled;
     }
 
-    let refresh_token = match exchange_code_for_refresh_token(
+    let token_res = exchange_code_for_credential(
         provider,
         &config,
         &redirect_uri,
         &code,
         &code_verifier,
-    ) {
-        Ok(tok) => tok,
-        Err(msg) => return OAuthFlowOutcome::Failed(msg),
-    };
-
-    if let Err(msg) = store_refresh_token(provider, &refresh_token) {
-        return OAuthFlowOutcome::Failed(msg);
-    }
-
-    OAuthFlowOutcome::Connected
+    );
+    finalize_oauth_with_store(&store, provider, token_res)
 }
 
 fn build_authorization_url(
@@ -500,13 +668,13 @@ fn write_http_html(
     stream.write_all(resp.as_bytes())
 }
 
-fn exchange_code_for_refresh_token(
+fn exchange_code_for_credential(
     provider: CalendarProvider,
     config: &ProviderOAuthConfig,
     redirect_uri: &str,
     code: &str,
     code_verifier: &str,
-) -> Result<String, String> {
+) -> Result<StoredCredential, String> {
     let (endpoint, mut body) = match provider {
         CalendarProvider::Google => (
             GOOGLE_TOKEN_ENDPOINT.to_string(),
@@ -602,104 +770,565 @@ fn exchange_code_for_refresh_token(
         return Err("OAuth token endpoint did not return an access token.".to_string());
     }
 
-    parsed
+    let refresh_token = parsed
         .refresh_token
         .filter(|t| !t.trim().is_empty())
         .ok_or_else(|| {
             "Provider did not return a refresh token. Ensure offline access is enabled \
              and retry sign-in."
                 .to_string()
-        })
-}
-
-/// Stores the refresh token strictly in Linux Secret Service (via libsecret `secret-tool`).
-/// Never writes tokens to SQLite or plaintext files.
-pub fn store_refresh_token(provider: CalendarProvider, token: &str) -> Result<(), String> {
-    let label = format!("Stickly {} Refresh Token", provider.display_name());
-    let mut child = Command::new("secret-tool")
-        .args([
-            "store",
-            &format!("--label={label}"),
-            "service",
-            SECRET_SERVICE_NAME,
-            "provider",
-            provider.as_str(),
-            "kind",
-            "refresh_token",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                "Linux Secret Service CLI (`secret-tool`) not found. Install it with: \
-                 sudo apt install libsecret-tools"
-                    .to_string()
-            } else {
-                format!("Failed to access Linux Secret Service: {err}")
-            }
         })?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(token.as_bytes())
-            .map_err(|err| format!("Failed writing token to Secret Service: {err}"))?;
-    }
+    let account = parsed
+        .id_token
+        .as_deref()
+        .and_then(extract_account_from_id_token);
 
-    let output = child
-        .wait_with_output()
-        .map_err(|err| format!("Secret Service storage failed: {err}"))?;
-    if !output.status.success() {
-        return Err("Could not store refresh token in Linux Secret Service.".to_string());
-    }
-    Ok(())
+    Ok(StoredCredential {
+        refresh_token,
+        account,
+    })
 }
 
-/// Checks whether a refresh token exists in Linux Secret Service without logging its value.
-pub fn has_stored_refresh_token(provider: CalendarProvider) -> bool {
-    let Ok(output) = Command::new("secret-tool")
-        .args([
-            "lookup",
-            "service",
-            SECRET_SERVICE_NAME,
-            "provider",
-            provider.as_str(),
-            "kind",
-            "refresh_token",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-    else {
+fn secret_attributes(provider: CalendarProvider) -> BTreeMap<String, String> {
+    let mut attrs = BTreeMap::new();
+    attrs.insert("service".to_string(), SECRET_SERVICE_NAME.to_string());
+    attrs.insert("provider".to_string(), provider.as_str().to_string());
+    attrs.insert("kind".to_string(), "refresh_token".to_string());
+    attrs
+}
+
+fn sanitize_account_label(label: Option<String>) -> Option<String> {
+    label
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= 254 && !s.chars().any(char::is_control))
+}
+
+/// Extracts only the non-authoritative account display label from an OAuth ID token payload.
+fn extract_account_from_id_token(id_token: &str) -> Option<String> {
+    let payload_b64 = id_token.split('.').nth(1)?;
+    let decoded = base64url_decode(payload_b64)?;
+    let claims: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    let raw = claims
+        .get("email")
+        .or_else(|| claims.get("preferred_username"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    sanitize_account_label(raw)
+}
+
+pub fn is_secret_tool_installed() -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
         return false;
     };
-    output.status.success() && !output.stdout.iter().all(u8::is_ascii_whitespace)
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join("secret-tool");
+        fs::metadata(&candidate)
+            .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+            .unwrap_or(false)
+    })
+}
+
+/// Native Freedesktop Secret Service D-Bus backend using GLib's built-in `gio::DBusConnection`.
+/// Avoids requiring `secret-tool` or `libsecret-1-dev` when a keyring daemon is present.
+struct DBusSecretBackend;
+
+impl DBusSecretBackend {
+    fn connect() -> Result<gio::DBusConnection, String> {
+        let conn = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)
+            .map_err(|err| format!("Session D-Bus is unavailable: {err}"))?;
+        let bool_tuple_ty = glib::VariantTy::new("(b)").expect("valid D-Bus type");
+        let has_owner = conn
+            .call_sync(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameHasOwner",
+                Some(&(SECRET_SERVICE_BUS,).to_variant()),
+                Some(bool_tuple_ty),
+                gio::DBusCallFlags::NONE,
+                DBUS_TIMEOUT_MS,
+                None::<&gio::Cancellable>,
+            )
+            .ok()
+            .and_then(|v| v.child_value(0).get::<bool>())
+            .unwrap_or(false);
+        if has_owner {
+            return Ok(conn);
+        }
+
+        let str_arr_tuple_ty = glib::VariantTy::new("(as)").expect("valid D-Bus type");
+        let activatable = conn
+            .call_sync(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "ListActivatableNames",
+                None,
+                Some(str_arr_tuple_ty),
+                gio::DBusCallFlags::NONE,
+                DBUS_TIMEOUT_MS,
+                None::<&gio::Cancellable>,
+            )
+            .ok()
+            .map(|v| {
+                let arr = v.child_value(0);
+                (0..arr.n_children()).any(|i| arr.child_value(i).str() == Some(SECRET_SERVICE_BUS))
+            })
+            .unwrap_or(false);
+        if activatable {
+            return Ok(conn);
+        }
+
+        Err("No Secret Service daemon (org.freedesktop.secrets) is registered on D-Bus.".into())
+    }
+
+    fn open_session(conn: &gio::DBusConnection) -> Result<String, String> {
+        let empty = "".to_variant();
+        let params = glib::Variant::tuple_from_iter([
+            "plain".to_variant(),
+            glib::Variant::from_variant(&empty),
+        ]);
+        let reply_ty = glib::VariantTy::new("(vo)").expect("valid D-Bus type");
+        let res = conn
+            .call_sync(
+                Some(SECRET_SERVICE_BUS),
+                SECRET_SERVICE_PATH,
+                "org.freedesktop.Secret.Service",
+                "OpenSession",
+                Some(&params),
+                Some(reply_ty),
+                gio::DBusCallFlags::NONE,
+                DBUS_TIMEOUT_MS,
+                None::<&gio::Cancellable>,
+            )
+            .map_err(|err| format!("Could not open Secret Service session: {err}"))?;
+        res.child_value(1)
+            .str()
+            .map(str::to_string)
+            .ok_or_else(|| "Secret Service returned an invalid session path.".to_string())
+    }
+
+    fn close_session(conn: &gio::DBusConnection, session_path: &str) {
+        let _ = conn.call_sync(
+            Some(SECRET_SERVICE_BUS),
+            session_path,
+            "org.freedesktop.Secret.Session",
+            "Close",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            DBUS_TIMEOUT_MS,
+            None::<&gio::Cancellable>,
+        );
+    }
+
+    fn default_collection(conn: &gio::DBusConnection) -> Result<String, String> {
+        let reply_ty = glib::VariantTy::new("(o)").expect("valid D-Bus type");
+        let res = conn
+            .call_sync(
+                Some(SECRET_SERVICE_BUS),
+                SECRET_SERVICE_PATH,
+                "org.freedesktop.Secret.Service",
+                "ReadAlias",
+                Some(&("default",).to_variant()),
+                Some(reply_ty),
+                gio::DBusCallFlags::NONE,
+                DBUS_TIMEOUT_MS,
+                None::<&gio::Cancellable>,
+            )
+            .map_err(|err| format!("Could not locate default keyring collection: {err}"))?;
+        let path = res
+            .child_value(0)
+            .str()
+            .map(str::to_string)
+            .unwrap_or_else(|| "/".to_string());
+        if path == "/" {
+            return Err(
+                "No default keyring collection exists. Open GNOME Keyring (Passwords and Keys) \
+                 to create a login keyring and retry."
+                    .to_string(),
+            );
+        }
+        Ok(path)
+    }
+
+    fn trigger_prompt_best_effort(conn: &gio::DBusConnection, prompt_path: &str) {
+        let _ = conn.call_sync(
+            Some(SECRET_SERVICE_BUS),
+            prompt_path,
+            "org.freedesktop.Secret.Prompt",
+            "Prompt",
+            Some(&("",).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            DBUS_TIMEOUT_MS,
+            None::<&gio::Cancellable>,
+        );
+    }
+
+    fn unlock_object(conn: &gio::DBusConnection, object_path: &str) -> Result<(), String> {
+        let obj = glib::variant::ObjectPath::try_from(object_path)
+            .map_err(|_| "Invalid Secret Service object path.".to_string())?;
+        let reply_ty = glib::VariantTy::new("(aoo)").expect("valid D-Bus type");
+        let res = conn
+            .call_sync(
+                Some(SECRET_SERVICE_BUS),
+                SECRET_SERVICE_PATH,
+                "org.freedesktop.Secret.Service",
+                "Unlock",
+                Some(&(vec![obj],).to_variant()),
+                Some(reply_ty),
+                gio::DBusCallFlags::NONE,
+                DBUS_TIMEOUT_MS,
+                None::<&gio::Cancellable>,
+            )
+            .map_err(|err| format!("Could not unlock keyring: {err}"))?;
+        let prompt = res.child_value(1).str().unwrap_or("/").to_string();
+        if prompt != "/" {
+            Self::trigger_prompt_best_effort(conn, &prompt);
+            return Err(
+                "Your Linux keyring is locked. Please unlock GNOME Keyring and retry.".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    fn search_items(
+        conn: &gio::DBusConnection,
+        provider: CalendarProvider,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
+        let attrs = secret_attributes(provider);
+        let reply_ty = glib::VariantTy::new("(aoao)").expect("valid D-Bus type");
+        let res = conn
+            .call_sync(
+                Some(SECRET_SERVICE_BUS),
+                SECRET_SERVICE_PATH,
+                "org.freedesktop.Secret.Service",
+                "SearchItems",
+                Some(&(attrs,).to_variant()),
+                Some(reply_ty),
+                gio::DBusCallFlags::NONE,
+                DBUS_TIMEOUT_MS,
+                None::<&gio::Cancellable>,
+            )
+            .map_err(|err| format!("Could not search Linux Secret Service: {err}"))?;
+        let read_paths = |idx: usize| {
+            let arr = res.child_value(idx);
+            (0..arr.n_children())
+                .filter_map(|i| arr.child_value(i).str().map(str::to_string))
+                .collect::<Vec<_>>()
+        };
+        Ok((read_paths(0), read_paths(1)))
+    }
+
+    fn store(provider: CalendarProvider, cred: &StoredCredential) -> Result<(), String> {
+        let conn = Self::connect()?;
+        let session = Self::open_session(&conn)?;
+        let result = (|| {
+            let collection = Self::default_collection(&conn)?;
+            Self::unlock_object(&conn, &collection)?;
+
+            let payload = cred.encode()?;
+            let session_obj = glib::variant::ObjectPath::try_from(session.as_str())
+                .map_err(|_| "Invalid Secret Service session path.".to_string())?;
+            let label = format!("Stickly {} Refresh Token", provider.display_name());
+            let attrs = secret_attributes(provider);
+
+            let props = glib::VariantDict::new(None);
+            props.insert_value("org.freedesktop.Secret.Item.Label", &label.to_variant());
+            props.insert_value("org.freedesktop.Secret.Item.Attributes", &attrs.to_variant());
+
+            let empty_params: Vec<u8> = Vec::new();
+            let secret_bytes: Vec<u8> = payload.into_bytes();
+            let secret_struct = glib::Variant::tuple_from_iter([
+                session_obj.to_variant(),
+                empty_params.to_variant(),
+                secret_bytes.to_variant(),
+                "application/json".to_variant(),
+            ]);
+
+            let params =
+                glib::Variant::tuple_from_iter([props.end(), secret_struct, true.to_variant()]);
+            let reply_ty = glib::VariantTy::new("(oo)").expect("valid D-Bus type");
+            let res = conn
+                .call_sync(
+                    Some(SECRET_SERVICE_BUS),
+                    &collection,
+                    "org.freedesktop.Secret.Collection",
+                    "CreateItem",
+                    Some(&params),
+                    Some(reply_ty),
+                    gio::DBusCallFlags::NONE,
+                    DBUS_TIMEOUT_MS,
+                    None::<&gio::Cancellable>,
+                )
+                .map_err(|err| format!("Failed saving token in Secret Service: {err}"))?;
+
+            let prompt = res.child_value(1).str().unwrap_or("/").to_string();
+            if prompt != "/" {
+                Self::trigger_prompt_best_effort(&conn, &prompt);
+                return Err(
+                    "Your Linux keyring is locked. Please unlock GNOME Keyring and retry."
+                        .to_string(),
+                );
+            }
+            Ok(())
+        })();
+        Self::close_session(&conn, &session);
+        result
+    }
+
+    fn lookup(provider: CalendarProvider) -> Result<Option<StoredCredential>, String> {
+        let conn = Self::connect()?;
+        let session = Self::open_session(&conn)?;
+        let result = (|| {
+            let (unlocked, locked) = Self::search_items(&conn, provider)?;
+            let target = if let Some(first) = unlocked.into_iter().next() {
+                first
+            } else if let Some(first_locked) = locked.into_iter().next() {
+                Self::unlock_object(&conn, &first_locked)?;
+                first_locked
+            } else {
+                return Ok(None);
+            };
+
+            let item_obj = glib::variant::ObjectPath::try_from(target.as_str())
+                .map_err(|_| "Invalid Secret Service item path.".to_string())?;
+            let session_obj = glib::variant::ObjectPath::try_from(session.as_str())
+                .map_err(|_| "Invalid Secret Service session path.".to_string())?;
+            let params = glib::Variant::tuple_from_iter([
+                vec![item_obj].to_variant(),
+                session_obj.to_variant(),
+            ]);
+            let reply_ty = glib::VariantTy::new("(a{o(oayays)})").expect("valid D-Bus type");
+            let res = conn
+                .call_sync(
+                    Some(SECRET_SERVICE_BUS),
+                    SECRET_SERVICE_PATH,
+                    "org.freedesktop.Secret.Service",
+                    "GetSecrets",
+                    Some(&params),
+                    Some(reply_ty),
+                    gio::DBusCallFlags::NONE,
+                    DBUS_TIMEOUT_MS,
+                    None::<&gio::Cancellable>,
+                )
+                .map_err(|err| format!("Failed reading token from Secret Service: {err}"))?;
+
+            let map = res.child_value(0);
+            if map.n_children() == 0 {
+                return Ok(None);
+            }
+            let entry = map.child_value(0);
+            let secret_tuple = entry.child_value(1);
+            let Some(bytes) = secret_tuple.child_value(2).get::<Vec<u8>>() else {
+                return Err("Secret Service returned an unreadable credential format.".to_string());
+            };
+            let raw = String::from_utf8(bytes)
+                .map_err(|_| "Stored Secret Service credential is not valid UTF-8.".to_string())?;
+            Ok(StoredCredential::decode(&raw))
+        })();
+        Self::close_session(&conn, &session);
+        result
+    }
+
+    fn clear(provider: CalendarProvider) -> Result<(), String> {
+        let conn = Self::connect()?;
+        let (mut unlocked, locked) = Self::search_items(&conn, provider)?;
+        for item in &locked {
+            Self::unlock_object(&conn, item)?;
+        }
+        unlocked.extend(locked);
+        for item_path in unlocked {
+            let reply_ty = glib::VariantTy::new("(o)").expect("valid D-Bus type");
+            let res = conn
+                .call_sync(
+                    Some(SECRET_SERVICE_BUS),
+                    &item_path,
+                    "org.freedesktop.Secret.Item",
+                    "Delete",
+                    None,
+                    Some(reply_ty),
+                    gio::DBusCallFlags::NONE,
+                    DBUS_TIMEOUT_MS,
+                    None::<&gio::Cancellable>,
+                )
+                .map_err(|err| format!("Could not remove token from Secret Service: {err}"))?;
+            let prompt = res.child_value(0).str().unwrap_or("/").to_string();
+            if prompt != "/" {
+                Self::trigger_prompt_best_effort(&conn, &prompt);
+                return Err(
+                    "Your Linux keyring is locked. Unlock GNOME Keyring and retry disconnect."
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// CLI fallback backend using `secret-tool` (from Ubuntu package `libsecret-tools`).
+struct SecretToolBackend;
+
+impl SecretToolBackend {
+    fn store(provider: CalendarProvider, cred: &StoredCredential) -> Result<(), String> {
+        let payload = cred.encode()?;
+        let label = format!("Stickly {} Refresh Token", provider.display_name());
+        let mut child = Command::new("secret-tool")
+            .args([
+                "store",
+                &format!("--label={label}"),
+                "service",
+                SECRET_SERVICE_NAME,
+                "provider",
+                provider.as_str(),
+                "kind",
+                "refresh_token",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    format!(
+                        "Linux Secret Service CLI ('secret-tool') not found. Install it with: \
+                         {UBUNTU_SECRET_INSTALL_CMD}"
+                    )
+                } else {
+                    format!("Failed to access Linux Secret Service: {err}")
+                }
+            })?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(payload.as_bytes())
+                .map_err(|err| format!("Failed writing token to Secret Service: {err}"))?;
+        }
+
+        let output = child
+            .wait_with_output()
+            .map_err(|err| format!("Secret Service storage failed: {err}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "Could not store refresh token via secret-tool. Ensure GNOME Keyring is running \
+                 ({UBUNTU_SECRET_INSTALL_CMD})."
+            ));
+        }
+        Ok(())
+    }
+
+    fn lookup(provider: CalendarProvider) -> Result<Option<StoredCredential>, String> {
+        let output = Command::new("secret-tool")
+            .args([
+                "lookup",
+                "service",
+                SECRET_SERVICE_NAME,
+                "provider",
+                provider.as_str(),
+                "kind",
+                "refresh_token",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    format!(
+                        "Linux Secret Service CLI ('secret-tool') not found. Install it with: \
+                         {UBUNTU_SECRET_INSTALL_CMD}"
+                    )
+                } else {
+                    format!("Failed to query Linux Secret Service: {err}")
+                }
+            })?;
+        if !output.status.success() {
+            return Ok(None);
+        }
+        let raw = String::from_utf8(output.stdout)
+            .map_err(|_| "Stored Secret Service credential is not valid UTF-8.".to_string())?;
+        Ok(StoredCredential::decode(&raw))
+    }
+
+    fn clear(provider: CalendarProvider) -> Result<(), String> {
+        let status = Command::new("secret-tool")
+            .args([
+                "clear",
+                "service",
+                SECRET_SERVICE_NAME,
+                "provider",
+                provider.as_str(),
+                "kind",
+                "refresh_token",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match status {
+            Ok(s) if s.success() => Ok(()),
+            Ok(_) => Err("Could not clear token from Linux Secret Service.".to_string()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("Secret Service error: {err}")),
+        }
+    }
+}
+
+struct SystemCredentialStore;
+
+impl CredentialStore for SystemCredentialStore {
+    fn status(&self) -> SecretServiceStatus {
+        let cli_installed = is_secret_tool_installed();
+        match DBusSecretBackend::connect() {
+            Ok(_) => SecretServiceStatus::Available {
+                backend: SecretBackendKind::DBus,
+            },
+            Err(detail) if cli_installed => SecretServiceStatus::DaemonUnavailable {
+                cli_installed: true,
+                detail,
+            },
+            Err(detail) => SecretServiceStatus::MissingTools { detail },
+        }
+    }
+
+    fn store(&self, provider: CalendarProvider, cred: &StoredCredential) -> Result<(), String> {
+        match DBusSecretBackend::store(provider, cred) {
+            Ok(()) => Ok(()),
+            Err(dbus_err) if is_secret_tool_installed() => SecretToolBackend::store(provider, cred)
+                .map_err(|cli_err| format!("{dbus_err} Fallback secret-tool error: {cli_err}")),
+            Err(dbus_err) => Err(dbus_err),
+        }
+    }
+
+    fn lookup(&self, provider: CalendarProvider) -> Result<Option<StoredCredential>, String> {
+        match DBusSecretBackend::lookup(provider) {
+            Ok(found) => Ok(found),
+            Err(dbus_err) if is_secret_tool_installed() => {
+                SecretToolBackend::lookup(provider).map_err(|_| dbus_err)
+            }
+            Err(dbus_err) => Err(dbus_err),
+        }
+    }
+
+    fn clear(&self, provider: CalendarProvider) -> Result<(), String> {
+        let dbus_res = DBusSecretBackend::clear(provider);
+        let cli_res = if is_secret_tool_installed() {
+            SecretToolBackend::clear(provider)
+        } else {
+            Ok(())
+        };
+        match (dbus_res, cli_res) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(err), _) | (_, Err(err)) => Err(err),
+        }
+    }
 }
 
 /// Removes the stored refresh token from Linux Secret Service.
 pub fn clear_refresh_token(provider: CalendarProvider) -> Result<(), String> {
-    let status = Command::new("secret-tool")
-        .args([
-            "clear",
-            "service",
-            SECRET_SERVICE_NAME,
-            "provider",
-            provider.as_str(),
-            "kind",
-            "refresh_token",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(_) => Err("Could not clear token from Linux Secret Service.".to_string()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("Secret Service error: {err}")),
-    }
+    SystemCredentialStore.clear(provider)
 }
 
 fn random_urlsafe_token(num_bytes: usize) -> Result<String, String> {
@@ -810,6 +1439,33 @@ fn base64url_encode(input: &[u8]) -> String {
         }
     }
     out
+}
+
+fn base64url_decode(input: &str) -> Option<Vec<u8>> {
+    let val = |b: u8| -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'-' => Some(62),
+            b'_' => Some(63),
+            _ => None,
+        }
+    };
+    let clean = input.trim_end_matches('=').as_bytes();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for &b in clean {
+        buf = (buf << 6) | u32::from(val(b)?);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1u32 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 for PKCE S256 (avoids native libssl-dev dependency).
@@ -971,5 +1627,202 @@ mod tests {
         assert!(constant_time_eq(b"abc", b"abc"));
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"ab", b"abc"));
+    }
+
+    struct MockStore {
+        status: SecretServiceStatus,
+        fail_store: Option<String>,
+        items: std::sync::Mutex<BTreeMap<String, StoredCredential>>,
+    }
+
+    impl MockStore {
+        fn available() -> Self {
+            Self {
+                status: SecretServiceStatus::Available {
+                    backend: SecretBackendKind::DBus,
+                },
+                fail_store: None,
+                items: std::sync::Mutex::new(BTreeMap::new()),
+            }
+        }
+    }
+
+    impl CredentialStore for MockStore {
+        fn status(&self) -> SecretServiceStatus {
+            self.status.clone()
+        }
+
+        fn store(&self, provider: CalendarProvider, cred: &StoredCredential) -> Result<(), String> {
+            if let Some(err) = &self.fail_store {
+                return Err(err.clone());
+            }
+            self.items
+                .lock()
+                .expect("mock lock")
+                .insert(provider.as_str().to_string(), cred.clone());
+            Ok(())
+        }
+
+        fn lookup(&self, provider: CalendarProvider) -> Result<Option<StoredCredential>, String> {
+            Ok(self
+                .items
+                .lock()
+                .expect("mock lock")
+                .get(provider.as_str())
+                .cloned())
+        }
+
+        fn clear(&self, provider: CalendarProvider) -> Result<(), String> {
+            self.items
+                .lock()
+                .expect("mock lock")
+                .remove(provider.as_str());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn secret_service_available_roundtrip_stores_and_clears() {
+        let store = MockStore::available();
+        let cred = StoredCredential {
+            refresh_token: "rt-12345".to_string(),
+            account: Some("alice@example.com".to_string()),
+        };
+        let outcome =
+            finalize_oauth_with_store(&store, CalendarProvider::Google, Ok(cred.clone()));
+        assert_eq!(
+            outcome,
+            OAuthFlowOutcome::Connected {
+                account: Some("alice@example.com".to_string()),
+            }
+        );
+        assert_eq!(
+            store.lookup(CalendarProvider::Google).expect("lookup ok"),
+            Some(cred)
+        );
+        store.clear(CalendarProvider::Google).expect("clear ok");
+        assert_eq!(
+            store.lookup(CalendarProvider::Google).expect("lookup ok"),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_secret_tool_reports_ubuntu_install_command() {
+        let store = MockStore {
+            status: SecretServiceStatus::MissingTools {
+                detail: "org.freedesktop.secrets not found.".to_string(),
+            },
+            fail_store: None,
+            items: std::sync::Mutex::new(BTreeMap::new()),
+        };
+        let (svc, auth) = probe_connection_with_store(&store, CalendarProvider::Google);
+        assert!(!svc.is_available());
+        assert_eq!(svc.install_command(), Some(UBUNTU_SECRET_INSTALL_CMD));
+        assert!(svc.error_for_flow().contains("libsecret-tools"));
+        assert_eq!(auth, AuthStatus::NotConnected);
+
+        let outcome = finalize_oauth_with_store(
+            &store,
+            CalendarProvider::Google,
+            Ok(StoredCredential {
+                refresh_token: "rt-abc".to_string(),
+                account: None,
+            }),
+        );
+        match outcome {
+            OAuthFlowOutcome::Failed(msg) => assert!(msg.contains("sudo apt install")),
+            other => panic!("expected failure when secret-tool missing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gnome_keyring_daemon_unavailable_reports_clear_error() {
+        let store = MockStore {
+            status: SecretServiceStatus::DaemonUnavailable {
+                cli_installed: true,
+                detail: "Session D-Bus owner missing.".to_string(),
+            },
+            fail_store: None,
+            items: std::sync::Mutex::new(BTreeMap::new()),
+        };
+        let (svc, auth) = probe_connection_with_store(&store, CalendarProvider::Outlook);
+        assert!(!svc.is_available());
+        assert!(svc.user_message().contains("GNOME Keyring"));
+        assert_eq!(svc.install_command(), Some(UBUNTU_SECRET_INSTALL_CMD));
+        assert_eq!(auth, AuthStatus::NotConnected);
+    }
+
+    #[test]
+    fn oauth_succeeds_but_storage_fails_never_reports_connected() {
+        let store = MockStore {
+            status: SecretServiceStatus::Available {
+                backend: SecretBackendKind::DBus,
+            },
+            fail_store: Some("Your Linux keyring is locked.".to_string()),
+            items: std::sync::Mutex::new(BTreeMap::new()),
+        };
+        let outcome = finalize_oauth_with_store(
+            &store,
+            CalendarProvider::Google,
+            Ok(StoredCredential {
+                refresh_token: "rt-secret".to_string(),
+                account: Some("bob@example.com".to_string()),
+            }),
+        );
+        assert_eq!(
+            outcome,
+            OAuthFlowOutcome::Failed("Your Linux keyring is locked.".to_string())
+        );
+        assert_eq!(
+            store.lookup(CalendarProvider::Google).expect("lookup ok"),
+            None
+        );
+    }
+
+    #[test]
+    fn restart_after_auth_restores_connected_state_and_refresh_token() {
+        let store = MockStore::available();
+        let saved = StoredCredential {
+            refresh_token: "rt-persisted-token".to_string(),
+            account: Some("user@example.com".to_string()),
+        };
+        let encoded = saved.encode().expect("encode ok");
+        let decoded = StoredCredential::decode(&encoded).expect("decode ok");
+        assert_eq!(decoded, saved);
+
+        let _ = finalize_oauth_with_store(&store, CalendarProvider::Google, Ok(decoded));
+
+        // Simulate restart by probing state fresh from the backing store.
+        let (svc, auth) = probe_connection_with_store(&store, CalendarProvider::Google);
+        assert!(svc.is_available());
+        assert_eq!(
+            auth,
+            AuthStatus::Connected {
+                account: Some("user@example.com".to_string()),
+            }
+        );
+
+        let retrieved = store
+            .lookup(CalendarProvider::Google)
+            .expect("lookup ok")
+            .expect("token present after restart");
+        assert_eq!(retrieved.refresh_token, "rt-persisted-token");
+        assert_eq!(retrieved.account.as_deref(), Some("user@example.com"));
+    }
+
+    #[test]
+    fn legacy_plain_token_and_id_token_email_decode() {
+        let legacy = StoredCredential::decode("raw-legacy-rt").expect("legacy decode");
+        assert_eq!(legacy.refresh_token, "raw-legacy-rt");
+        assert_eq!(legacy.account, None);
+
+        let header = base64url_encode(br#"{"alg":"RS256"}"#);
+        let payload = base64url_encode(br#"{"email":"calendar@example.org"}"#);
+        let fake_jwt = format!("{header}.{payload}.sig");
+        assert_eq!(
+            extract_account_from_id_token(&fake_jwt).as_deref(),
+            Some("calendar@example.org")
+        );
     }
 }

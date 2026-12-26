@@ -4,7 +4,9 @@ use crate::models::{
     NoteType, NoteWithItems,
 };
 use crate::note_window::NoteWindow;
-use crate::oauth::{self, AuthStatus, CalendarProvider, OAuthFlowOutcome, ProviderOAuthConfig};
+use crate::oauth::{
+    self, AuthStatus, CalendarProvider, OAuthFlowOutcome, ProviderOAuthConfig, SecretServiceStatus,
+};
 use crate::settings;
 use crate::workspace::WorkspaceWindow;
 use gtk4::gio;
@@ -32,6 +34,7 @@ pub struct NoteManager {
     oauth_statuses: RefCell<[AuthStatus; 2]>,
     oauth_cancels: RefCell<[Option<Arc<AtomicBool>>; 2]>,
     oauth_gens: RefCell<[u64; 2]>,
+    secret_service_status: RefCell<Option<SecretServiceStatus>>,
     tray_hold_guard: RefCell<Option<gio::ApplicationHoldGuard>>,
     shutting_down: Cell<bool>,
 }
@@ -50,6 +53,7 @@ impl NoteManager {
             oauth_statuses: RefCell::new([AuthStatus::NotConnected, AuthStatus::NotConnected]),
             oauth_cancels: RefCell::new([None, None]),
             oauth_gens: RefCell::new([0, 0]),
+            secret_service_status: RefCell::new(None),
             tray_hold_guard: RefCell::new(None),
             shutting_down: Cell::new(false),
         })
@@ -63,30 +67,39 @@ impl NoteManager {
         self.oauth_statuses.borrow_mut()[provider.index()] = status;
     }
 
-    pub fn probe_oauth_connection<F: Fn(AuthStatus) + 'static>(
+    pub fn secret_service_status(&self) -> Option<SecretServiceStatus> {
+        self.secret_service_status.borrow().clone()
+    }
+
+    pub fn probe_oauth_connection<F: Fn(SecretServiceStatus, AuthStatus) + 'static>(
         self: &Rc<Self>,
         provider: CalendarProvider,
         on_update: F,
     ) {
-        if !matches!(self.oauth_status(provider), AuthStatus::NotConnected) {
-            return;
-        }
-        let (tx, rx) = async_channel::bounded::<bool>(1);
+        let (tx, rx) = async_channel::bounded::<(SecretServiceStatus, AuthStatus)>(1);
         thread::spawn(move || {
-            let found = oauth::has_stored_refresh_token(provider);
-            let _ = tx.send_blocking(found);
+            let result = oauth::probe_provider_state(provider);
+            let _ = tx.send_blocking(result);
         });
         let mgr_weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let Ok(found) = rx.recv().await else {
+            let Ok((svc_status, probed_auth)) = rx.recv().await else {
                 return;
             };
-            if let Some(mgr) = mgr_weak.upgrade() {
-                if found && matches!(mgr.oauth_status(provider), AuthStatus::NotConnected) {
-                    mgr.set_oauth_status(provider, AuthStatus::Connected);
-                    on_update(AuthStatus::Connected);
+            let Some(mgr) = mgr_weak.upgrade() else {
+                return;
+            };
+            *mgr.secret_service_status.borrow_mut() = Some(svc_status.clone());
+            let current = mgr.oauth_status(provider);
+            let effective = if matches!(current, AuthStatus::NotConnected) {
+                if !matches!(probed_auth, AuthStatus::NotConnected) {
+                    mgr.set_oauth_status(provider, probed_auth.clone());
                 }
-            }
+                mgr.oauth_status(provider)
+            } else {
+                current
+            };
+            on_update(svc_status, effective);
         });
     }
 
@@ -126,7 +139,7 @@ impl NoteManager {
             }
             mgr.oauth_cancels.borrow_mut()[provider.index()] = None;
             let next = match outcome {
-                OAuthFlowOutcome::Connected => AuthStatus::Connected,
+                OAuthFlowOutcome::Connected { account } => AuthStatus::Connected { account },
                 OAuthFlowOutcome::Cancelled => AuthStatus::NotConnected,
                 OAuthFlowOutcome::Failed(msg) => AuthStatus::Failed(msg),
             };

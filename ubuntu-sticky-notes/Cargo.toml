@@ -58,6 +58,7 @@ maintainer = "Stickly Contributors"
 copyright = "2026, Stickly Contributors"
 license-file = ["LICENSE", "0"]
 depends = "$auto, libgtk-4-1 (>= 4.10)"
+recommends = "gnome-shell-extension-appindicator, libsecret-tools, gnome-keyring, curl"
 section = "utils"
 priority = "optional"
 assets = [

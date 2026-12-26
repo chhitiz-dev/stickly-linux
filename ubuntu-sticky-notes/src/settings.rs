@@ -1,6 +1,6 @@
 use crate::models::{now_unix_secs, AppSettings, DateFormat, NoteColor, ThemeMode, TimeFormat};
 use crate::note_manager::NoteManager;
-use crate::oauth::{self, AuthStatus, CalendarProvider};
+use crate::oauth::{self, AuthStatus, CalendarProvider, SecretServiceStatus};
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -290,21 +290,36 @@ pub fn build_settings_panel(
     root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
     // 2. External Calendar Integrations (independent, local-first)
+    let (secret_banner, update_secret_banner, retry_secret_btn) = build_secret_service_banner();
+    if let Some(status) = manager.secret_service_status() {
+        update_secret_banner(status);
+    }
+    root.append(&secret_banner);
+
     root.append(&section_heading("Google Calendar (Optional)"));
-    root.append(&build_integration_card(
+    let (google_card, refresh_google) = build_integration_card(
         CalendarProvider::Google,
         "Two-way Google Calendar API + OAuth 2.0 PKCE.",
         parent_window,
         manager,
-    ));
+        Rc::clone(&update_secret_banner),
+    );
+    root.append(&google_card);
 
     root.append(&section_heading("Outlook Calendar (Optional)"));
-    root.append(&build_integration_card(
+    let (outlook_card, refresh_outlook) = build_integration_card(
         CalendarProvider::Outlook,
         "Two-way Microsoft Graph API + OAuth 2.0 PKCE.",
         parent_window,
         manager,
-    ));
+        Rc::clone(&update_secret_banner),
+    );
+    root.append(&outlook_card);
+
+    retry_secret_btn.connect_clicked(move |_| {
+        refresh_google();
+        refresh_outlook();
+    });
 
     root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
@@ -635,12 +650,94 @@ fn build_control_row(label_text: &str, control: &impl IsA<gtk4::Widget>) -> gtk4
     row
 }
 
+fn build_secret_service_banner() -> (
+    gtk4::Box,
+    Rc<dyn Fn(SecretServiceStatus)>,
+    gtk4::Button,
+) {
+    let banner = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(6)
+        .visible(false)
+        .build();
+    banner.add_css_class("secret-service-warning");
+
+    let header = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let title_lbl = gtk4::Label::builder()
+        .label("Linux Secret Service Required for Calendar Sync")
+        .xalign(0.0)
+        .hexpand(true)
+        .wrap(true)
+        .build();
+    title_lbl.add_css_class("oauth-status-label");
+    title_lbl.add_css_class("oauth-status-failed");
+
+    let retry_btn = gtk4::Button::builder()
+        .label("Retry")
+        .valign(gtk4::Align::Center)
+        .tooltip_text("Re-check Linux Secret Service availability")
+        .build();
+    header.append(&title_lbl);
+    header.append(&retry_btn);
+
+    let msg_lbl = gtk4::Label::builder().xalign(0.0).wrap(true).build();
+    msg_lbl.add_css_class("settings-hint");
+
+    let cmd_lbl = gtk4::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .selectable(true)
+        .visible(false)
+        .build();
+    cmd_lbl.add_css_class("secret-install-cmd");
+
+    let fallback_lbl = gtk4::Label::builder()
+        .label("Local SQLite notes and calendar schedules continue to work normally.")
+        .xalign(0.0)
+        .wrap(true)
+        .build();
+    fallback_lbl.add_css_class("settings-hint");
+
+    banner.append(&header);
+    banner.append(&msg_lbl);
+    banner.append(&cmd_lbl);
+    banner.append(&fallback_lbl);
+
+    let b_weak = banner.downgrade();
+    let m_weak = msg_lbl.downgrade();
+    let c_weak = cmd_lbl.downgrade();
+    let update: Rc<dyn Fn(SecretServiceStatus)> = Rc::new(move |status: SecretServiceStatus| {
+        let (Some(b), Some(m), Some(c)) = (b_weak.upgrade(), m_weak.upgrade(), c_weak.upgrade())
+        else {
+            return;
+        };
+        if status.is_available() {
+            b.set_visible(false);
+            return;
+        }
+        m.set_text(&status.user_message());
+        if let Some(cmd) = status.install_command() {
+            c.set_text(cmd);
+            c.set_visible(true);
+        } else {
+            c.set_visible(false);
+        }
+        b.set_visible(true);
+    });
+
+    (banner, update, retry_btn)
+}
+
 fn build_integration_card(
     provider: CalendarProvider,
     note_text: &str,
     parent_window: &gtk4::Window,
     manager: &Rc<NoteManager>,
-) -> gtk4::Box {
+    on_secret_status: Rc<dyn Fn(SecretServiceStatus)>,
+) -> (gtk4::Box, Rc<dyn Fn()>) {
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(6)
@@ -731,12 +828,19 @@ fn build_integration_card(
                     p_btn.set_tooltip_text(Some("Cancel pending authentication"));
                     d_btn.set_visible(false);
                 }
-                AuthStatus::Connected => {
+                AuthStatus::Connected { account } => {
                     s_lbl.add_css_class("oauth-status-connected");
-                    s_lbl.set_text(&format!(
-                        "{} • Token stored securely in Linux Secret Service.",
-                        status.label()
-                    ));
+                    let label = match account.as_deref() {
+                        Some(acc) => format!(
+                            "{} • {acc} • Stored in Linux Secret Service.",
+                            status.label()
+                        ),
+                        None => format!(
+                            "{} • Token stored securely in Linux Secret Service.",
+                            status.label()
+                        ),
+                    };
+                    s_lbl.set_text(&label);
                     p_btn.set_label("Reconnect");
                     p_btn.set_sensitive(true);
                     p_btn.set_tooltip_text(Some("Re-authenticate in your default browser"));
@@ -744,7 +848,10 @@ fn build_integration_card(
                 }
                 AuthStatus::Failed(reason) => {
                     s_lbl.add_css_class("oauth-status-failed");
-                    s_lbl.set_text(&format!("{} • {reason}", status.label()));
+                    s_lbl.set_text(&format!(
+                        "{} • {reason} Local SQLite calendar remains active.",
+                        status.label()
+                    ));
                     p_btn.set_label("Reconnect");
                     p_btn.set_sensitive(true);
                     p_btn.set_tooltip_text(Some("Retry OAuth authentication"));
@@ -754,20 +861,33 @@ fn build_integration_card(
         })
     };
 
-    apply_ui(manager.oauth_status(provider));
+    let run_probe: Rc<dyn Fn()> = {
+        let mgr_weak = Rc::downgrade(manager);
+        let apply_probe = Rc::downgrade(&apply_ui);
+        let banner_cb = on_secret_status;
+        Rc::new(move || {
+            let Some(mgr) = mgr_weak.upgrade() else {
+                return;
+            };
+            let apply_inner = apply_probe.clone();
+            let banner_inner = Rc::clone(&banner_cb);
+            mgr.probe_oauth_connection(provider, move |svc_status, next_auth| {
+                banner_inner(svc_status);
+                if let Some(f) = apply_inner.upgrade() {
+                    f(next_auth);
+                }
+            });
+        })
+    };
 
-    // Check Secret Service asynchronously so existing connections persist across restarts
-    let apply_probe = Rc::downgrade(&apply_ui);
-    manager.probe_oauth_connection(provider, move |next| {
-        if let Some(f) = apply_probe.upgrade() {
-            f(next);
-        }
-    });
+    apply_ui(manager.oauth_status(provider));
+    run_probe();
 
     // Primary action: Connect / Reconnect / Cancel
     let mgr_weak = Rc::downgrade(manager);
     let win_ref = parent_window.clone();
     let apply_click = Rc::clone(&apply_ui);
+    let probe_after = Rc::downgrade(&run_probe);
     primary_btn.connect_clicked(move |_| {
         let Some(mgr) = mgr_weak.upgrade() else {
             return;
@@ -783,9 +903,16 @@ fn build_integration_card(
             return;
         };
         let apply_cb = Rc::downgrade(&apply_click);
+        let probe_cb = probe_after.clone();
         mgr.start_oauth_flow(provider, config, move |next| {
+            let failed = matches!(next, AuthStatus::Failed(_));
             if let Some(f) = apply_cb.upgrade() {
                 f(next);
+            }
+            if failed {
+                if let Some(p) = probe_cb.upgrade() {
+                    p();
+                }
             }
         });
     });
@@ -822,7 +949,7 @@ fn build_integration_card(
         });
     });
 
-    card
+    (card, run_probe)
 }
 
 fn build_switch_row(parent: &gtk4::Box, label_text: &str, active: bool) -> gtk4::Switch {
