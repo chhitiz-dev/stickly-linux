@@ -87,14 +87,12 @@ impl AuthStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretBackendKind {
     DBus,
-    SecretTool,
 }
 
 impl SecretBackendKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::DBus => "Linux Secret Service (D-Bus)",
-            Self::SecretTool => "Linux Secret Service (secret-tool)",
         }
     }
 }
@@ -104,7 +102,6 @@ pub enum SecretServiceStatus {
     Available { backend: SecretBackendKind },
     DaemonUnavailable { cli_installed: bool, detail: String },
     MissingTools { detail: String },
-    Error(String),
 }
 
 impl SecretServiceStatus {
@@ -117,7 +114,7 @@ impl SecretServiceStatus {
             Self::DaemonUnavailable { .. } | Self::MissingTools { .. } => {
                 Some(UBUNTU_SECRET_INSTALL_CMD)
             }
-            Self::Available { .. } | Self::Error(_) => None,
+            Self::Available { .. } => None,
         }
     }
 
@@ -144,7 +141,6 @@ impl SecretServiceStatus {
                 "Linux Secret Service is unavailable and 'secret-tool' (libsecret-tools) is not \
                  installed. {detail} Install the required packages on Ubuntu:"
             ),
-            Self::Error(msg) => format!("Secret Service check failed: {msg}"),
         }
     }
 
