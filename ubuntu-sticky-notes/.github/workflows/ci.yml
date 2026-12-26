@@ -51,7 +51,7 @@ jobs:
 
       - name: Build and verify DEB package
         run: |
-          ./packaging/ubuntu/build-deb.sh
+          bash packaging/ubuntu/build-deb.sh
           DEB_FILE=$(ls dist/stickly_*_*.deb | head -n 1)
           dpkg-deb --info "$DEB_FILE"
           dpkg-deb --contents "$DEB_FILE"

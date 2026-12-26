@@ -68,7 +68,7 @@ jobs:
         env:
           STICKLY_VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          ./packaging/ubuntu/build-deb.sh
+          bash packaging/ubuntu/build-deb.sh
           DEB_FILE="dist/stickly_${STICKLY_VERSION}_amd64.deb"
           test -f "$DEB_FILE"
           dpkg-deb --info "$DEB_FILE"
@@ -83,7 +83,7 @@ jobs:
           STICKLY_VERSION: ${{ steps.meta.outputs.version }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          ./packaging/ubuntu/build-appimage.sh
+          bash packaging/ubuntu/build-appimage.sh
           test -f "dist/Stickly-${STICKLY_VERSION}-x86_64.AppImage"
 
       - name: Generate SHA256 checksums
