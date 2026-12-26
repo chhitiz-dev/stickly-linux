@@ -1,6 +1,6 @@
 [package]
 name = "stickly"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 authors = ["Stickly Contributors"]
 description = "Lightweight, open-source sticky notes application for Ubuntu Linux."
